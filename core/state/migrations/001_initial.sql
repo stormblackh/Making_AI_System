@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     latency_ms    INTEGER,
     attempt       INTEGER DEFAULT 0,
     started_at    TEXT NOT NULL,
-    finished_at    TEXT
+    finished_at   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_calls_model_time ON llm_calls(model, started_at);
 CREATE INDEX IF NOT EXISTS idx_calls_key_time ON llm_calls(key_idx, started_at);
@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS llm_calls_archive (
     latency_ms    INTEGER,
     attempt       INTEGER DEFAULT 0,
     started_at    TEXT NOT NULL,
-    finished_at    TEXT
+    finished_at   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_calls_arc_model_time ON llm_calls_archive(model, started_at);
 
