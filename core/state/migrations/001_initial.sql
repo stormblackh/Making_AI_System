@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS missions (
     assumptions      TEXT,
     alternates       TEXT,
     budget_tokens    INTEGER NOT NULL,
-    spent_tokens    INTEGER NOT NULL DEFAULT 0,
+    spent_tokens     INTEGER NOT NULL DEFAULT 0,
     created_at       TEXT NOT NULL,
     ended_at         TEXT,
     session_id       TEXT NOT NULL
@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     latency_ms    INTEGER,
     attempt       INTEGER DEFAULT 0,
     started_at    TEXT NOT NULL,
-    finished_at   TEXT
+    finished_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_calls_model_time ON llm_calls(model, started_at);
 CREATE INDEX IF NOT EXISTS idx_calls_key_time ON llm_calls(key_idx, started_at);
@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS llm_calls_archive (
     latency_ms    INTEGER,
     attempt       INTEGER DEFAULT 0,
     started_at    TEXT NOT NULL,
-    finished_at   TEXT
+    finished_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_calls_arc_model_time ON llm_calls_archive(model, started_at);
 
@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS events (
     ts             TEXT NOT NULL,
     kind           TEXT NOT NULL,
     severity       TEXT NOT NULL DEFAULT 'info',
-    payload       TEXT
+    payload        TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_kind_ts ON events(kind, ts);
 
@@ -260,7 +260,7 @@ CREATE TABLE IF NOT EXISTS metrics_hourly (
     tasks_dlq     INTEGER,
     media_generated INTEGER,
     disk_free_mb  INTEGER,
-    ram_free_mb  INTEGER
+    ram_free_mb   INTEGER
 );
 
 -- ============ AGENT MODEL MAP (E-API-11) ============
@@ -281,7 +281,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_amm_role ON agent_model_map(agent_role);
 CREATE TABLE IF NOT EXISTS observability_metrics (
     id            TEXT PRIMARY KEY,
     metric_name   TEXT NOT NULL,
-    metric_value   REAL NOT NULL,
+    metric_value  REAL NOT NULL,
     model_name    TEXT,
     key_idx       INTEGER,
     agent_id      TEXT,

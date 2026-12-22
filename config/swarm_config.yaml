@@ -1,3 +1,8 @@
+# config/swarm_config.yaml — SATU-SATUNYA tempat tuning topologi MAIS (SSOT).
+# Tidak ada hardcode jumlah agen, ID model, atau parameter di kode .py.
+# Runtime TIDAK menulis ke file ini; tuning sesi hidup di DB (key_pool_state, dsb.)
+# dan di-reset dari YAML saat restart. Perubahan permanen = edit file ini + git commit.
+
 meta:
   name: mais
   version: 1
@@ -268,7 +273,7 @@ endurance:
     heartbeat_s: 60
     node_transition: true
     session_final: true
-  backup: { on_winddown: true, dir: "state/backups/", keep_days: 7 }
+  backup: { on_windown: true, dir: "state/backups/", keep_days: 7 }
   wal_checkpoint_truncate: "quiet"
   degrade_ladder: [reduce_parallelism, freeze_media, skeleton, safe_stop]
 

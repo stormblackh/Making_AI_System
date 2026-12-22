@@ -82,7 +82,7 @@ def _interrupt_running_nodes(db: Database) -> list[str]:
     for r in rows:
         statements.append(
             ("UPDATE dag_nodes SET state='interrupted', version=version+1, updated_at=?"
-             " WHERE id=?", (ts, r["id"])))
+             " WHERE id=?", (ts, r["id"]))
         )
         statements.append(
             ("INSERT INTO checkpoints(id, kind, mission_id, node_id, state_json, wal_lsn,"

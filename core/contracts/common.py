@@ -51,7 +51,7 @@ class AgentPriority(StrEnum):
     VIP = "VIP"
     TINGGI = "TINGGI"
     MENENGAH = "MENENGAH"
-    RENDA = "RENDA"
+    RENDAH = "RENDAH"
 
 
 class MissionStatus(StrEnum):
