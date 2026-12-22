@@ -1,0 +1,58 @@
+# ============ SECRETS (prioritas #1) — jangan pernah commit ============
+.env
+*.env
+!config/keys.env.example
+!tests/fixtures/*.env
+*_api_key*
+credentials*
+
+# ============ STATE & DATA LOKAL (di-anchor ke root) ============
+/state/
+!/state/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+/backups/
+
+# ============ OUTPUT RUNTIME ============
+/workspace/
+!/workspace/.gitkeep
+/tmp/
+/output/
+/artifacts/
+/memory/session/
+!/memory/session/.gitkeep
+
+# ============ PYTHON ============
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# ============ TOOL & IDE ============
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# ============ BERKAS BESAR HASIL GENERASI ============
+*.glb
+*.blend1
+*.mp4
+*.wav
+*.mp3
+!docs/examples/*.png
+
+# ============ LOG ============
+/logs/
+!/logs/.gitkeep
+*.log

@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mais"
+version = "0.1.0"
+description = "MAIS — AI Multi-Agent Swarm lokal: kode, riset, dan aset game (2D/3D/video/audio) berbasis NVIDIA NIM + Pollinations + edge-tts + Blender + FFmpeg"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+dependencies = [
+    "httpx>=0.28",
+    "pydantic>=2.10",
+    "PyYAML>=6.0",
+    "psutil>=6.0",
+]
+
+[project.optional-dependencies]
+# Pabrik aset: validasi .glb (trimesh) + cek dimensi/magic bytes (pillow).
+assets = ["trimesh>=5.0", "pillow>=10.0", "numpy>=1.26"]
+# TTS neural lokal (Microsoft Edge).
+tts = ["edge-tts>=7.0"]
+# Dashboard Streamlit.
+ui = ["streamlit>=1.40"]
+# Tooling pengembangan.
+dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "ruff>=0.8", "mypy>=1.13"]
+
+[project.scripts]
+mais = "core.main_entry:main"
+
+[tool.setuptools.packages.find]
+include = ["core*", "assets*", "ui*", "mcp*", "tools*", "scripts*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["B008"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true

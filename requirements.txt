@@ -1,0 +1,9 @@
+# requirements.txt — dependensi inti MAIS (terkunci versi minimum).
+# Prinsip ROADMAP §1: dependensi minimal; sisanya stdlib.
+# Ekstra opsional: pip install -e ".[assets,tts,ui]" ; dev: pip install -e ".[dev]"
+httpx>=0.28
+pydantic>=2.10
+PyYAML>=6.0
+psutil>=6.0
+# Opsional (pabrik aset / TTS / UI) — lihat pyproject.toml [project.optional-dependencies]:
+# trimesh>=5.0 ; pillow>=10.0 ; numpy>=1.26 ; edge-tts>=7.0 ; streamlit>=1.40
