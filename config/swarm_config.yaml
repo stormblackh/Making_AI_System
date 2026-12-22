@@ -1,0 +1,291 @@
+meta:
+  name: mais
+  version: 1
+  timezone: "Asia/Jakarta"
+  session:
+    mode: daily_window
+    window_hours: 12                 # 12-hour endurance
+    start_local: "08:00"
+    hard_max_hours: 14               # absolute safety guard
+
+nim:
+  base_urls:
+    # URL resmi NVIDIA NIM (OpenAI-compatible), dikonfirmasi riset Des 2026:
+    # https://integrate.api.nvidia.com/v1 — dipakai sebagai default teraman.
+    # (Blueprint awal menulis https://nvidia.com/v1; bila endpoint itu memang
+    # aktif di jaringan Anda, ganti nilai di sini. tools/probe_endpoints.py
+    # memvalidasi otomatis saat Fase 1 — tidak ada hardcode di .py.)
+    chat: "https://integrate.api.nvidia.com/v1"
+    embeddings: "https://integrate.api.nvidia.com/v1"
+  pollinations:
+    base_url: "https://gen.pollinations.ai/v1"   # 2D Image (FLUX) — OpenAI-compatible
+    image_endpoint: "/images/generations"
+    auth_env: "POLLINATIONS_API_KEY"
+  lokal:
+    tts: "edge-tts"                              # Microsoft Edge Neural TTS (100% lokal)
+    video_encode: "ffmpeg"                       # 1080p/60fps MP4
+    blender_mcp: "blender --background --factory-startup --python"  # Geometry Nodes + PBR
+  keys_file: "config/keys.env"      # 0600, gitignored; format: NIM_KEY_1..5 + POLLINATIONS_API_KEY
+  probe:
+    models_endpoint: "/models"     # relatif terhadap base_urls.chat
+    interval_min: 10
+    on_model_missing: "fallback_then_event"
+  limits:
+    assumed_rpm_per_key_model: 38  # margin < 40 RPM free tier
+    aimd:
+      increase: 0.5                # +50% saat sehat (per interval)
+      decrease_factor: 0.5        # -50% saat 429
+      floor_rpm: 6
+    burst_max_close: 2            # <=2 request <1 s per key
+    gap_jitter: [0.85, 1.3]       # gap natural antar-panggilan
+    worker_prompt_max_tokens: 16000   # E-API-08: policy context per worker
+  timeouts:
+    chat_connect_s: 10
+    chat_read_s: 120
+    stream_idle_s: 90             # watchdog idle-stream (E-API-02)
+    stream_max_s: 300
+    embeddings_total_s: 60
+    pollinations_image_s: 120
+    blender_render_s: 1800
+    ffmpeg_encode_s: 1200
+  media_response_max_mb: 100
+
+# ============ REGISTRY MODEL (hasil riset katalog build.nvidia.com, Des 2026) ============
+# Chain per role: indeks 0 = primary, sisanya fallback (E-API-01/06/11).
+# Slug "pollinations:*" dan "local:*" = runner non-NIM.
+# Catatan koreksi: blueprint lama memakai deepseek-ai/deepseek-v4.1-flash sebagai
+# fallback coder, padahal ARCHITECTURE §9.4 mencatatnya "tidak ada di katalog NIM".
+# Diganti minimaxai/minimax-m3.1-flash (Free Endpoint, terkonfirmasi ada).
+models:
+  orchestrator: ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3-ultra-550b-a55b"]
+  worker:       ["nvidia/nemotron-3.5-lightning-30b-a3b", "moonshotai/kimi-k3.1-pro"]
+  coder:        ["moonshotai/kimi-k3.1-pro", "nvidia/nemotron-3.5-lightning-30b-a3b"]
+  critic_code:  ["qwen/qwen4-35b-a3b", "nvidia/nemotron-3.5-lightning-30b-a3b"]
+  vision:       ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b"]
+  router:       ["nvidia/nemotron-3.5-decision-8b", "perplexity-ai/perplexity-decider-v1.3"]
+  summarizer:   ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+  embed:        ["nvidia/embed-qa-4", "nvidia/nemotron-3.5-embed-8b", "local:hashing-embed"]
+  asset_2d:     ["pollinations:black-forest-labs/flux.1-schnell", "pollinations:black-forest-labs/flux.1-dev"]
+  asset_3d:     ["local:blender_mcp_geometry_nodes", "local:primitive_mesh"]
+  asset_video:  ["local:blender_camera_rig_ffmpeg", "local:ffmpeg_slideshow"]
+  asset_audio:  ["local:edge-tts", "local:ffmpeg_normalize"]
+  pollinations_params:
+    flux_schnell: { steps: 4, width: 1024, height: 1024, model: "black-forest-labs/flux.1-schnell" }
+    flux_dev:     { steps: 30, width: 1024, height: 1024, model: "black-forest-labs/flux.1-dev" }
+  blender:
+    geometry_nodes: true
+    shader_nodes_pbr: true
+    render_angles: [45, 135, 225, 315]
+    render_elevation: 20
+    render_resolution: [1024, 1024]
+    video_resolution: [1920, 1080]
+    video_fps: 60
+    video_format: "mp4"
+    video_codec: "h264"
+  edge_tts:
+    voice_id: "en-US-AriaNeural"     # default Inggris
+    voice_id_id: "id-ID-ArdiNeural"  # default Indonesia
+    rate: "+0%"
+    volume: "+0%"
+
+# ============ MODEL ROTATION PER SUB-AGEN (E-API-11) ============
+# 17 peran; distribusi 8+ model berbeda agar tidak ada model dibebani semua worker.
+agent_model_map:
+  supreme_orchestrator:
+    primary: "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    fallback: ["nvidia/nemotron-3-ultra-550b-a55b"]
+    priority: "VIP"
+  blackboard_keeper:
+    primary: "nvidia/nemotron-3.5-lightning-30b-a3b"
+    fallback: ["moonshotai/kimi-k3.1-pro"]
+    priority: "VIP"
+  sentinel:
+    primary: "nvidia/nemotron-3.5-decision-8b"
+    fallback: ["perplexity-ai/perplexity-decider-v1.3"]
+    priority: "VIP"
+  head_research:
+    primary: "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    fallback: ["qwen/qwen4-35b-a3b"]
+    priority: "TINGGI"
+  head_engineering:
+    primary: "moonshotai/kimi-k3.1-pro"
+    fallback: ["minimaxai/minimax-m3.1-flash"]
+    priority: "TINGGI"
+  head_game_assets:
+    primary: "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    fallback: ["qwen/qwen4-35b-a3b"]
+    priority: "TINGGI"
+  head_qa_sre:
+    primary: "qwen/qwen4-35b-a3b"
+    fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+    priority: "TINGGI"
+  worker_research_1:
+    primary: "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    fallback: ["qwen/qwen4-35b-a3b"]
+    priority: "MENENGAH"
+  worker_research_2:
+    primary: "qwen/qwen4-35b-a3b"
+    fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+    priority: "MENENGAH"
+  worker_coder_1:
+    primary: "moonshotai/kimi-k3.1-pro"
+    fallback: ["minimaxai/minimax-m3.1-flash"]
+    priority: "MENENGAH"
+  worker_coder_2:
+    primary: "minimaxai/minimax-m3.1-flash"
+    fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+    priority: "MENENGAH"
+  worker_asset_2d:
+    primary: "pollinations:black-forest-labs/flux.1-schnell"
+    fallback: ["pollinations:black-forest-labs/flux.1-dev"]
+    priority: "MENENGAH"
+  worker_asset_3d:
+    primary: "local:blender_mcp_geometry_nodes"
+    fallback: ["local:primitive_mesh"]
+    priority: "MENENGAH"
+  worker_asset_video:
+    primary: "local:blender_camera_rig_ffmpeg"
+    fallback: ["local:ffmpeg_slideshow"]
+    priority: "MENENGAH"
+  worker_asset_audio:
+    primary: "local:edge-tts"
+    fallback: ["local:ffmpeg_normalize"]
+    priority: "MENENGAH"
+  worker_vision_qa:
+    primary: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+    fallback: ["nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b"]
+    priority: "MENENGAH"
+  worker_librarian:
+    primary: "nvidia/nemotron-3.5-lightning-30b-a3b"
+    fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+    priority: "RENDAH"
+  worker_skill_author:
+    primary: "moonshotai/kimi-k3.1-pro"
+    fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+    priority: "RENDAH"
+
+model_rotation:                     # mekanisme fallback chain (E-API-01/11)
+  enabled: true
+  strategy: "fallback_chain"        # primary -> fallback 1 -> fallback 2 -> dead_letter
+  cooldown_seconds: 900             # 15 menit cooldown model yang kena 429
+  max_fallback_attempts: 3
+  key_rotation_strategy: "lru"
+  key_pool_size: 5
+  rpm_per_key_per_model: 40
+  adaptive_backoff: true
+  random_jitter: [0.5, 2.0]        # jitter 0.5-2 detik antar panggilan
+
+swarm:                              # 13-21 agen; default 17 (lihat agent_model_map)
+  tiers:
+    command: [orchestrator, blackboard_keeper, sentinel]
+    divisions: [research, engineering, game_assets, qa_sre]
+    critics: [code_auditor, visual_inspector]
+    workers:
+      research:   { min: 2, max: 4 }
+      coder:      { min: 2, max: 4 }
+      asset_2d:   { min: 1, max: 2 }
+      asset_3d:   { min: 1, max: 2 }
+      asset_video: { min: 1, max: 1 }
+      asset_audio: { min: 1, max: 1 }
+      vision_qa:  { min: 1, max: 1 }
+      librarian:  { min: 1, max: 1 }
+      skill_author: { min: 1, max: 1 }
+  scaling:
+    scale_up_queue_depth: 8
+    idle_retire_minutes: 25
+    eval_interval_min: 5
+  escalation:
+    conflict_between_divisions: true
+    budget_pct: 90
+    consecutive_failures: 3
+    irreversible_action: "require_user"
+  debate:
+    max_depth: 2                    # E-SW-01: hard cap reflection loop
+    arbitr_model: "router"
+
+queues:                             # lane priority (bobot) + aging
+  lanes: { control: 5, critic: 3, worker_chat: 2, worker_media: 1 }
+  starvation_floor_pct: 10          # tiap lane >= 10% per 5 menit
+  aging_per_10min: 0.1
+
+local_resources:                    # Resource Guard (ARCH §6.7)
+  heavy_semaphore: 2                # maks 2-3 worker berat paralel
+  jobs: [blender, sandbox_exec, ffmpeg, local_embed, local_tts]
+  hard_timeouts: { blender_s: 1800, sandbox_s: 600, ffmpeg_s: 1200 }
+  reaper_interval_s: 60
+  zombie_cpu_idle_min: 5
+  ram_floor_mb: 1500
+  ram_critical_mb: 800
+  disk_high_pct: 85
+  disk_critical_pct: 93
+  disk_media_quota_mb: 20000
+  thermal_throttle_c: 85
+
+memory:
+  vector:
+    backend: "sqlite-vec"          # fallback otomatis: brute-force numpy/stdlib
+    embed_model_namespace: true    # anti drift (E-MEM-04)
+  decay:
+    formula: "0.4*recency + 0.3*frequency + 0.3*success"
+    tau_days: 14
+    archive_below: 0.15
+  working_context:
+    compress_at_pct_window: 80
+    rollup_max_bullets: 10
+  semantic_cache:
+    similarity_gate: 0.98           # gate ketat, bukan fuzzy (E-MEM-02)
+    ttl_hours: 24
+    audit_sample_pct: 5
+
+skills:
+  root: "skills/"
+  auto_dir: "skills/_auto/"
+  inject_max_per_task: 2
+  match_cosine_min: 0.72
+  dedup_cosine: 0.90
+  authoring:
+    trigger_success_bug: 2
+    trigger_success_prompt: 3
+    quality_gate: true
+    regress_test_mission: "smoke_skill_<name>"
+    quarantine_usage_below: 0.4
+  adopt_nvidia_pattern: true        # frontmatter kompatibel github.com/NVIDIA/skills
+
+verification:
+  sandbox: { network: deny, env_minimal: true, max_procs: 1, max_cpu_s: 120 }
+  asset_3d:
+    render: { angles: [45, 135, 225, 315], elevation: 20, px: 512, samples: 32 }
+    vision_rubric: { silhouette: 3, artifacts: 3, readability: 3, texture: 3 }
+    pass_threshold: 8              # dari 12
+    regen_max: 3
+  media_validation:
+    png_min_bytes: 2048
+    audio_rms_floor_db: -60
+    video_min_duration_s: 1
+
+endurance:
+  checkpoint:
+    heartbeat_s: 60
+    node_transition: true
+    session_final: true
+  backup: { on_winddown: true, dir: "state/backups/", keep_days: 7 }
+  wal_checkpoint_truncate: "quiet"
+  degrade_ladder: [reduce_parallelism, freeze_media, skeleton, safe_stop]
+
+logging:
+  dir: "logs/"
+  rotate_mb: 50
+  keep_files: 5
+  level: "INFO"
+  events_also_to_db: true
+
+paths:                              # tata letak terpadu (deviasi dari §8: workspace/ menggantikan work/+assets/+tmp/ agar tidak bentrok dengan paket kode assets/)
+  workspace: "workspace/"           # area kerja agen: code/, assets/, temp/
+  state_db: "state/mais.db"
+  memory_db: "state/memory.db"
+  backups_dir: "state/backups/"
+  memory_session: "memory/session/"
+  skills_root: "skills/"
+  contracts: "contracts/"
+  logs: "logs/"
+  reports: "logs/report/"
