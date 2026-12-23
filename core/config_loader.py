@@ -230,11 +230,14 @@ class LocalResourcesCfg(BaseModel):
     disk_critical_pct: int = 93
     disk_media_quota_mb: int = 20000
     thermal_throttle_c: int = 85
+    fd_high_watermark: int = 512  # E-END-03: jumlah fd proses yang memicu alert leak
 
 
 class VectorCfg(BaseModel):
     backend: str = "sqlite-vec"
     embed_model_namespace: bool = True
+    bloat_warn_mb: int = 250  # E-MEM-01: ukuran store memori yang memicu warning
+    bloat_vacuum_mb: int = 500  # E-MEM-01: ukuran yang memicu arsip agresif + VACUUM
 
 
 class DecayCfg(BaseModel):

@@ -227,10 +227,13 @@ local_resources:                    # Resource Guard (ARCH §6.7)
   disk_critical_pct: 93
   disk_media_quota_mb: 20000
   thermal_throttle_c: 85
+  fd_high_watermark: 512           # E-END-03: alert fd leak
 
 memory:
   vector:
-    backend: "sqlite-vec"          # fallback otomatis: brute-force numpy/stdlib
+    backend: "sqlite-vec"
+    bloat_warn_mb: 250              # E-MEM-01: warning ukuran store
+    bloat_vacuum_mb: 500            # E-MEM-01: arsip agresif + VACUUM          # fallback otomatis: brute-force numpy/stdlib
     embed_model_namespace: true    # anti drift (E-MEM-04)
   decay:
     formula: "0.4*recency + 0.3*frequency + 0.3*success"
