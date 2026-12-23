@@ -44,6 +44,7 @@ nim:
     burst_max_close: 2            # <=2 request <1 s per key
     gap_jitter: [0.85, 1.3]       # gap natural antar-panggilan
     worker_prompt_max_tokens: 16000   # E-API-08: policy context per worker
+    structured_repair_attempts: 3     # E-API-03: maks ronde repair-pass JSON
   timeouts:
     chat_connect_s: 10
     chat_read_s: 120
@@ -51,6 +52,7 @@ nim:
     stream_max_s: 300
     embeddings_total_s: 60
     pollinations_image_s: 120
+    tts_s: 120                      # edge-tts: hard timeout per job sintesis
     blender_render_s: 1800
     ffmpeg_encode_s: 1200
   media_response_max_mb: 100
