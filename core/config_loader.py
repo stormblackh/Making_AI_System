@@ -71,6 +71,7 @@ class LimitsCfg(BaseModel):
     burst_max_close: int = 2
     gap_jitter: tuple[float, float] = (0.85, 1.3)
     worker_prompt_max_tokens: int = 16000
+    structured_repair_attempts: int = 3  # E-API-03: maks ronde repair-pass JSON
 
 
 class TimeoutsCfg(BaseModel):
@@ -80,6 +81,7 @@ class TimeoutsCfg(BaseModel):
     stream_max_s: int = 300
     embeddings_total_s: int = 60
     pollinations_image_s: int = 120
+    tts_s: int = 120  # edge-tts: hard timeout per job sintesis
     blender_render_s: int = 1800
     ffmpeg_encode_s: int = 1200
 

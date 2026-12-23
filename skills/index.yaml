@@ -1,0 +1,36 @@
+skills:
+- name: endpoint-families
+  path: nim-api/endpoint-families/SKILL.md
+  category: nim-api
+  description: 'SOP probe dan pemilihan family model NIM: chat vs embeddings, base URL integrate.api.nvidia.com/v1,
+    koreksi slug model via tools/probe_endpoints.py.'
+- name: rate-limit-recovery
+  path: nim-api/rate-limit-recovery/SKILL.md
+  category: nim-api
+  description: 'SOP pemulihan 429 rate limit NIM: AIMD limiter, rotasi key LRU, cooldown per key, circuit
+    breaker, ladder degradasi reduce_parallelism sampai safe_stop.'
+- name: retrieval-recipes
+  path: retrieval/retrieval-recipes/SKILL.md
+  category: retrieval
+  description: 'SOP pencarian memori 3 lapis: episodic search semantik, gate semantic cache 0.98, namespace
+    embed anti-drift, filter kind episodic/procedural/negative.'
+- name: sandbox-verification
+  path: code/sandbox-verification/SKILL.md
+  category: code
+  description: 'SOP verifikasi kode di sandbox: tulis unit test python pytest, jalankan unit test python
+    pytest hingga exit 0, lolos gerbang statis.'
+- name: session-memory
+  path: endurance/session-memory/SKILL.md
+  category: endurance
+  description: 'SOP memelihara memori sesi: kapan memperbarui session_state.md, timeline.md, files.md,
+    handoff.md, format entri, dan prosedur resume.'
+- name: speech-api
+  path: speech/speech-api/SKILL.md
+  category: speech
+  description: 'SOP TTS lokal edge-tts: voice id-ID dan en-US, parameter rate/volume, normalisasi loudnorm
+    ffmpeg, gate RMS audio_rms_floor_db sebelum lolos.'
+- name: usd-blender-tuning
+  path: 3d/usd-blender-tuning/SKILL.md
+  category: 3d
+  description: 'SOP membuat aset 3D low-poly crate dengan Blender headless: geometry nodes, UV map, PBR,
+    export glb, lalu validasi.'
