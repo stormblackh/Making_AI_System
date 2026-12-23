@@ -125,11 +125,14 @@ class FFmpegCtl:
             if per_image_s is not None
             else float(self._settings.verification.media_validation.video_min_duration_s)
         )
-        # ffconcat: duration terakhir dihormati ffmpeg 7 tanpa mengulang baris file.
+        # ffconcat: duration terakhir diabaikan ffmpeg 7 bila tidak ada entri
+        # file sesudahnya (terverifikasi empiris: 1 gambar → ~0.03 s) → ulang
+        # baris file terakhir agar gambar terakhir tampil selama durasinya.
         lines: list[str] = []
         for img in image_paths:
             lines.append(f"file '{img}'")
             lines.append(f"duration {per:g}")
+        lines.append(f"file '{image_paths[-1]}'")
         list_path = paths.resolve_write(f"{self._temp_dir()}/concat_{ids.ulid()}.txt")
         paths.atomic_write_text(list_path, "\n".join(lines) + "\n")
         vf = (
