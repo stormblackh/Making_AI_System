@@ -12,16 +12,14 @@ agen paralel W3-a/W3-b); test menyuntik FAKE.
 from __future__ import annotations
 
 import asyncio
-import importlib
-import inspect
 import logging
 from typing import Any
 
+from core.bulkhead import BulkheadError
 from core.config_loader import Settings
 from core.contracts import (
     NODE_TYPE_TO_LANE,
     NODE_TYPE_TO_RUNNER,
-    ContextPack,
     IllegalTransition,
     Lane,
     MissionStatus,
@@ -45,16 +43,23 @@ from core.state.events_repo import EventsRepo
 from core.state.queue_repo import QueueRepo
 from core.structured_output import StructuredOutput
 from core.swarm.debate import GENERIC_ERROR_CODE, DebateRunner
-from core.swarm.divisions import DivisionHead
+from core.swarm.divisions import (
+    DivisionHead,
+    default_critics,
+    default_workers,
+)
+from core.swarm.guards import LaneGuards
+from core.swarm.maintenance import MaintenanceScheduler, pool_maintenance_jobs
 from core.swarm.scheduler import Scheduler
 from core.swarm.sentinel import Sentinel
-from core.swarm.worker_base import BaseWorker, WorkerContext
+from core.swarm.worker_base import WorkerContext, build_task
 
 logger = logging.getLogger("mais.pool")
 
 WORKER_TIMEOUT_MARGIN_S = 120  # margin wait_for di atas hard timeout lokal terpanjang
 PAUSE_POLL_INTERVAL_S = 0.05  # polling RESUME saat steering pause (spec W3-c)
 PAUSE_POLL_MAX_ITERS = 50  # maks iterasi polling sebelum abort status "paused"
+BP_DEFER_SPIN_LIMIT = 20  # defer admission beruntun → paused_backpressure
 
 # Tipe node media (lane worker_media); state node yang masih bisa maju
 # (passed/dead_letter/blocked dianggap tidak bisa maju lagi di misi ini).
@@ -65,34 +70,8 @@ _PROGRESSABLE_STATES = frozenset({NodeState.PENDING.value, NodeState.READY.value
                                   NodeState.FAILED.value})
 
 
-def _worker_class(module_path: str, kind: str) -> type[BaseWorker]:
-    """Kelas worker dari modul core.swarm.workers.* — LAZY, tahan beda penamaan.
-
-    Pilih kelas BaseWorker subclass yang KIND-nya cocok; bila tidak ada, kelas
-    pertama modul itu (modul dibangun agen paralel, nama kelas belum dikunci).
-    """
-    module = importlib.import_module(module_path)
-    classes = [obj for obj in vars(module).values()
-               if inspect.isclass(obj) and issubclass(obj, BaseWorker)
-               and obj is not BaseWorker and obj.__module__ == module.__name__]
-    for cls in classes:
-        if str(getattr(cls, "KIND", "")) == kind:
-            return cls
-    if classes:
-        return classes[0]
-    raise ImportError(f"tidak ada kelas BaseWorker di {module_path}")
-
-
 class SwarmPool:
     """Worker pool: menjalankan DAG misi sampai completed/paused/failed."""
-
-    # kind worker → modul core.swarm.workers.<modul> (node qa → auditor).
-    _WORKER_MODULES: dict[str, str] = {
-        "research": "research", "code": "coder", "qa": "auditor",
-        "asset_2d": "asset_2d", "asset_3d": "asset_3d",
-        "asset_video": "asset_video", "asset_audio": "asset_audio",
-    }
-    _CRITIC_MODULES: dict[str, str] = {"auditor": "auditor", "vision_qa": "vision_qa"}
 
     def __init__(self, settings: Settings, db: Database, events: EventsRepo,
                  engine: NimEngine, *, ctx: WorkerContext | None = None,
@@ -102,7 +81,8 @@ class SwarmPool:
                  checkpoint: CheckpointRepo | None = None,
                  episodic: EpisodicMemory | None = None, metrics: MetricsHourly | None = None,
                  milestone: MilestoneReviewer | None = None,
-                 trace: TraceRecorder | None = None) -> None:
+                 trace: TraceRecorder | None = None,
+                 guards: LaneGuards | None = None) -> None:
         self.settings, self.db, self.events, self.engine = settings, db, events, engine
         self.ctx = ctx or WorkerContext(settings, db, events, engine)
         self.scheduler = scheduler or Scheduler(settings, db, events)
@@ -110,7 +90,12 @@ class SwarmPool:
         self.queue: QueueRepo = self.scheduler.queue
         self.healing = healing or SelfHealing(settings, db, events,
                                               dag=self.dag, queue=self.queue)
-        self.sentinel = sentinel or Sentinel(settings, db, events)
+        self.sentinel = sentinel or Sentinel(
+            settings, db, events,
+            maintenance=MaintenanceScheduler(
+                settings, db, **pool_maintenance_jobs(self.ctx)
+            ),
+        )
         self.divisions = divisions or DivisionHead()
         self.checkpoint = checkpoint or CheckpointRepo(db)
         self.episodic = episodic or self.ctx.episodic
@@ -119,36 +104,19 @@ class SwarmPool:
         self.structured = StructuredOutput(engine, settings)
         self.milestone = milestone or MilestoneReviewer(settings, self.structured)
         # dict kosong tetap dipakai apa adanya (harus `is not None`, bukan `or`).
-        self.workers = workers if workers is not None else self._default_workers()
+        self.workers = workers if workers is not None else default_workers(self.ctx, self.divisions)
         self.blackboard = BlackboardKeeper(db, events)
         # Pipeline verdict (kritik/debat/arbitrase/resolusi) — core/swarm/debate.py.
         self.debate = DebateRunner(
             settings, db, self.dag, events, self.structured, self.ctx,
             self.episodic, self.metrics, self.divisions, self.blackboard,
-            critics if critics is not None else self._default_critics(),
+            critics if critics is not None else default_critics(self.ctx, self.divisions),
             self.healing, enqueue=self._enqueue_node,
         )
-
-    def _default_workers(self) -> dict[str, Any]:
-        """Instans worker asli per kind (LAZY import core.swarm.workers.*)."""
-        workers: dict[str, Any] = {}
-        for node_type in NodeType:
-            kind, agent_id = self.divisions.worker_for(node_type)
-            if kind not in workers:
-                module = self._WORKER_MODULES.get(kind, kind)
-                workers[kind] = _worker_class(
-                    f"core.swarm.workers.{module}", kind)(self.ctx, agent_id)
-        return workers
-
-    def _default_critics(self) -> dict[str, Any]:
-        """Instans critic: vision_qa (aset visual) + auditor (teks/kode)."""
-        anchor = {"auditor": NodeType.CODE, "vision_qa": NodeType.ASSET_2D}
-        critics: dict[str, Any] = {}
-        for kind, module in self._CRITIC_MODULES.items():
-            _ckind, agent_id = self.divisions.critic_for(anchor[kind])
-            critics[kind] = _worker_class(
-                f"core.swarm.workers.{module}", kind)(self.ctx, agent_id)
-        return critics
+        # Proteksi lane Fase 8 (backpressure/bulkhead/output-guard, guards.py).
+        self.guards = guards if guards is not None else LaneGuards(
+            settings, db, events, enqueue=self._enqueue_node
+        )
 
     async def run_mission(self, mission_id: str, *, max_steps: int = 100) -> dict[str, Any]:
         """Jalankan satu misi hingga selesai/pause; return ringkasan eksekusi."""
@@ -156,6 +124,7 @@ class SwarmPool:
         if mission is None:
             raise ValueError(f"misi {mission_id} tidak ditemukan")
         await self.sentinel.evaluate()
+        self.guards.apply_level(self.sentinel.level())
         await asyncio.to_thread(
             self.dag.update_mission_status, mission_id, MissionStatus.RUNNING.value
         )
@@ -165,6 +134,7 @@ class SwarmPool:
                    "raw_goal": str(mission.get("raw_input") or "")},
         )
         steps = frozen_defer = reviewed_passed = 0
+        bp_defers = 0  # defer admission backpressure beruntun (anti spin)
         status: str | None = None
 
         while steps < max_steps:
@@ -201,6 +171,18 @@ class SwarmPool:
                     status = "paused_media"
                     break
                 continue
+            # (4b) admission backpressure (E-OBS-03): REJECT/SHED → defer.
+            # Anti-spin: 20 defer beruntun tanpa eksekusi → pause misi
+            # (tekanan turun saat misi lain selesai; resume menjalankan lagi).
+            lane = NODE_TYPE_TO_LANE[node_type]
+            depth = await asyncio.to_thread(self.scheduler.depth)
+            if not await self.guards.admit(node_id, node_type, depth):
+                bp_defers += 1
+                if bp_defers >= BP_DEFER_SPIN_LIMIT:
+                    status = "paused_backpressure"
+                    break
+                continue
+            bp_defers = 0
             # (5) routing divisi + klaim node (running) + susun penugasan.
             kind, agent_id = self.divisions.worker_for(node_type)
             worker = self.workers.get(kind)
@@ -212,20 +194,41 @@ class SwarmPool:
                 await self._to_dead_letter(node_id, f"worker kind {kind!r} tidak terdaftar")
                 continue
             try:
-                await asyncio.to_thread(
-                    self.dag.transition, node_id, NodeState.RUNNING, assigned_worker=agent_id
+                lease = await self.guards.slot(lane)
+            except BulkheadError as exc:
+                # Lane jenuh penuh (8 attempt defer habis) — node belum diklaim:
+                # kembalikan ke antrean, hitung sebagai defer (anti spin).
+                await self.events.alog(
+                    "bulkhead_deferred", "warn",
+                    {"node_id": node_id, "lane": lane.value, "error": str(exc)},
                 )
+                await self._enqueue_node(node_id, node_type)
+                bp_defers += 1
+                if bp_defers >= BP_DEFER_SPIN_LIMIT:
+                    status = "paused_backpressure"
+                    break
+                continue
+            try:
+                async with lease:
+                    await asyncio.to_thread(
+                        self.dag.transition, node_id, NodeState.RUNNING,
+                        assigned_worker=agent_id,
+                    )
+                    mission_task = await build_task(worker, node, mission)
+                    # (6) eksekusi worker dalam span trace + wait_for hard timeout.
+                    span = await asyncio.to_thread(
+                        self.trace.start_span, "worker", kind,
+                        attributes={"node_id": node_id, "mission_id": mission_id,
+                                    "agent_id": agent_id},
+                    )
+                    result = await self._run_worker(worker, mission_task, span)
             except IllegalTransition:
                 continue  # kalah race: node sudah tidak ready
-            mission_task = await self._build_task(worker, node, mission)
-            # (6) eksekusi worker dalam span trace + wait_for hard timeout.
-            span = await asyncio.to_thread(
-                self.trace.start_span, "worker", kind,
-                attributes={"node_id": node_id, "mission_id": mission_id,
-                            "agent_id": agent_id},
-            )
-            result = await self._run_worker(worker, mission_task, span)
+            # (6b) output guard E-OBS-02: blokir → jalur healing yang retry.
             steps += 1
+            result = await self.guards.guard_output(
+                result, node_type=node_type, agent_id=agent_id, mission_id=mission_id
+            )
             # (7)/(8) verifying → kritik → passed/debat; worker gagal → healing.
             await asyncio.to_thread(self.dag.transition, node_id, NodeState.VERIFYING)
             if result.ok:
@@ -245,6 +248,7 @@ class SwarmPool:
             # (9) tiap 10 langkah: re-evaluasi sentinel + milestone review.
             if steps % 10 == 0:
                 await self.sentinel.evaluate()
+                self.guards.apply_level(self.sentinel.level())
                 hold, reviewed_passed = await self._milestone_check(mission, reviewed_passed)
                 if hold:
                     status = "paused"
@@ -291,25 +295,6 @@ class SwarmPool:
             self.queue.enqueue, node_id, lane,
             float(self.settings.lane_weights()[lane.value]),
             NODE_TYPE_TO_RUNNER[node_type],
-        )
-
-    async def _build_task(self, worker: Any, node: dict[str, Any],
-                          mission: dict[str, Any]) -> TaskAssign:
-        """Susun TaskAssign via worker.build_task; fallback duck-type minimal."""
-        builder = getattr(worker, "build_task", None)
-        if builder is not None:
-            return await builder(node, mission)
-        node_type = NodeType(str(node["node_type"]))
-        return TaskAssign(
-            node_id=str(node["id"]), node_type=node_type, title=str(node["title"]),
-            acceptance_criteria=[str(a) for a in (node.get("acceptance_criteria") or [])],
-            context_pack=ContextPack(
-                mission_summary=str(mission.get("raw_input") or "")[:500],
-                node_brief=str(node["title"]),
-            ),
-            skill_refs=[str(s) for s in (node.get("skill_refs") or [])],
-            runner=NODE_TYPE_TO_RUNNER[node_type],
-            attempt=int(node.get("attempt") or 0) + 1,
         )
 
     async def _run_worker(self, worker: Any, task: TaskAssign, span: str) -> TaskResult:

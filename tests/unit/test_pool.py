@@ -103,6 +103,9 @@ class FakeSentinel:
         self._media_frozen = media_frozen
         self.evaluates = 0
 
+    def level(self) -> str:
+        return "L0"
+
     async def evaluate(self) -> str:
         self.evaluates += 1
         return "L0"

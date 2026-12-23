@@ -41,11 +41,12 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 import core.paths as paths
+from core.ids import new_id
 from core.state.events_repo import EventsRepo
 
 if TYPE_CHECKING:
@@ -283,3 +284,87 @@ class MaintenanceScheduler:
         paths.atomic_write_text(
             self._state_path, json.dumps(payload, indent=2) + "\n"
         )
+
+
+# ---------------------------------------------------------------------------
+# Adapter job NYATA untuk pool (wiring integrator W5)
+# ---------------------------------------------------------------------------
+
+
+def pool_maintenance_jobs(ctx: Any) -> dict[str, JobFn]:
+    """Bangun job maintenance nyata dari WorkerContext pool.
+
+    - ``librarian``: decay arsip + audit cache + laporan (offline penuh);
+    - ``skill_author``: usulan SKILL.md dari episode sukses (success >= 80)
+      terbaru — dedup 0.90 + quality gate tetap berjalan di registry,
+      sehingga usulan sampah otomatis ditolak/quarantine.
+
+    Worker dibangun LAZY di dalam job (tidak menyentuh NIM saat konstruktor)
+    supaya pembuatan pool tetap murah dan bisa jalan tanpa API key.
+    """
+    return {
+        JOB_LIBRARIAN: _librarian_job(ctx),
+        JOB_SKILL_AUTHOR: _skill_author_job(ctx),
+    }
+
+
+def _maint_task(ctx: Any, title: str, brief: str) -> Any:
+    """TaskAssign sintetis untuk worker maintenance (node tidak di DAG)."""
+    from core.contracts import (
+        NODE_TYPE_TO_RUNNER,
+        ContextPack,
+        NodeType,
+        TaskAssign,
+    )
+
+    return TaskAssign(
+        node_id=new_id("maint_"),
+        node_type=NodeType.RESEARCH,
+        title=title[:80],
+        acceptance_criteria=["maintenance berkala"],
+        context_pack=ContextPack(mission_summary="maintenance berkala", node_brief=brief),
+        runner=NODE_TYPE_TO_RUNNER[NodeType.RESEARCH],
+    )
+
+
+def _librarian_job(ctx: Any) -> JobFn:
+    """Job decay + audit cache via LibrarianWorker (tiga langkah offline)."""
+
+    async def run(max_tasks: int) -> str:
+        from core.swarm.workers.librarian import LibrarianWorker
+
+        worker = LibrarianWorker(ctx)
+        res = await worker.run_task(
+            _maint_task(ctx, "maintenance: decay arsip + audit cache", "")
+        )
+        return f"ok={res.ok} {res.output[:200]}"
+
+    return run
+
+
+def _skill_author_job(ctx: Any) -> JobFn:
+    """Job auto-authoring: episode sukses terbaru -> usulan skill (max N)."""
+
+    async def run(max_tasks: int) -> str:
+        from core.swarm.workers.skill_author import SkillAuthorWorker
+
+        rows = await ctx.db.aquery(
+            "SELECT title, content FROM memory_episodes "
+            "WHERE success >= 80 AND archived = 0 "
+            "ORDER BY created_at DESC LIMIT ?",
+            (max(1, max_tasks),),
+        )
+        if not rows:
+            return "noop: tidak ada episode sukses baru"
+        worker = SkillAuthorWorker(ctx)
+        done = 0
+        for row in rows:
+            res = await worker.run_task(
+                _maint_task(ctx, str(row["title"]), str(row["content"])[:4000])
+            )
+            done += 1
+            if not res.ok:
+                break
+        return f"proposals={done}"
+
+    return run

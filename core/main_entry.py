@@ -92,6 +92,44 @@ class Runtime:
         self.dag = DagRepo(self.db)
         self.queue = QueueRepo(self.db)
         self.checkpoint = CheckpointRepo(self.db)
+        # Observability eksternal Fase 8 (default off di SSOT): exporter
+        # Prometheus (/metrics) + OTLP/HTTP (Jaeger). Dibangun HANYA bila
+        # flag aktif — jalur default (test) tidak pernah menyentuh jaringan.
+        self._prometheus: Any = None
+        self._otel: Any = None
+        if self.settings.observability.prometheus.enabled:
+            from core.observability.prometheus_client import PrometheusExporter
+
+            self._prometheus = PrometheusExporter(self.settings, self.db)
+        if self.settings.observability.otel.enabled:
+            from core.observability.opentelemetry_tracer import OtlpExporter
+
+            self._otel = OtlpExporter(self.settings, self.db)
+        self._otel_stop: asyncio.Event | None = None
+        self._otel_task: asyncio.Task[None] | None = None
+
+    async def start_observability(self) -> None:
+        """Nyalakan exporter aktif (idempoten; dipanggil cmd_run/cmd_resume)."""
+        if self._prometheus is not None:
+            await self._prometheus.start()
+        if self._otel is not None and self._otel_task is None:
+            self._otel_stop = asyncio.Event()
+            self._otel_task = asyncio.create_task(
+                self._otel.run(stop=self._otel_stop)
+            )
+
+    async def stop_observability(self) -> None:
+        """Matikan exporter bersih (best-effort; jangan menelan hasil misi)."""
+        if self._prometheus is not None:
+            await self._prometheus.stop()
+        if self._otel_task is not None:
+            if self._otel_stop is not None:
+                self._otel_stop.set()
+            try:
+                await self._otel_task
+            except Exception:  # noqa: BLE001 — best-effort saat shutdown
+                pass
+            self._otel_task = None
 
     def close(self) -> None:
         """Tutup resource sinkron (koneksi DB WAL).
@@ -106,7 +144,33 @@ class Runtime:
 
 
 async def cmd_plan(rt: Runtime, raw_goal: str) -> PlanOutcome:
-    """Rencanakan misi baru: orchestrator.plan + init memori sesi + ringkasan."""
+    """Rencanakan misi baru: orchestrator.plan + init memori sesi + ringkasan.
+
+    Dua gerbang sebelum planning (Fase 8): (a) guardrail input E-OBS-01 —
+    input terdeteksi prompt injection ditolak (exit 2); (b) backpressure
+    E-OBS-03 — antrean total di atas ``queue_reject_at`` menolak misi baru.
+    """
+    from core.guardrails import GuardPipeline
+
+    guard = GuardPipeline(rt.settings, rt.db)
+    decision = await guard.check_input(
+        raw_goal, mission_id="planning", agent_id="orchestrator", source="cli"
+    )
+    if not decision.allowed:
+        reason = decision.blocked_reason or "guardrail"
+        print(f"input ditolak guardrail: {reason}")
+        raise PlanningError(f"guardrail: {reason}")
+    if rt.settings.backpressure.enabled:
+        row = await asyncio.to_thread(
+            rt.db.query_one, "SELECT COUNT(*) AS n FROM task_queue"
+        )
+        depth = int(row["n"]) if row is not None else 0
+        if depth >= int(rt.settings.backpressure.queue_reject_at):
+            print(
+                f"misi baru ditolak: antrean penuh ({depth} >= "
+                f"{rt.settings.backpressure.queue_reject_at}) — backpressure E-OBS-03"
+            )
+            raise PlanningError("backpressure: antrean penuh")
     session_id = new_id("sess_")
     outcome = await rt.orchestrator.plan(raw_goal, session_id=session_id)
     memory = rt.session_memory
@@ -291,7 +355,10 @@ async def _shutdown_engine(rt: Runtime) -> None:
 
 async def _dispatch(rt: Runtime, args: argparse.Namespace) -> int:
     """Jalankan satu subcommand di event loop; engine ditutup di akhir."""
+    long_running = args.command in ("run", "resume")
     try:
+        if long_running:
+            await rt.start_observability()
         if args.command == "plan":
             await cmd_plan(rt, args.goal)
         elif args.command == "run":
@@ -306,6 +373,8 @@ async def _dispatch(rt: Runtime, args: argparse.Namespace) -> int:
             return await cmd_probe(rt)
         return 0
     finally:
+        if long_running:
+            await rt.stop_observability()
         await _shutdown_engine(rt)
 
 

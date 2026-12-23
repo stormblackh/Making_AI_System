@@ -389,3 +389,35 @@ class BaseWorker:
     async def run_task(self, task: TaskAssign) -> TaskResult:
         """Loop eksekusi tugas — wajib dioverride subclass konkret."""
         raise NotImplementedError(f"worker KIND={self.KIND!r} belum mengimplementasi run_task")
+
+
+# ---------------------------------------------------------------------------
+# Helper konstruksi penugasan (dipakai SwarmPool; dipindah dari pool W5)
+# ---------------------------------------------------------------------------
+
+
+async def build_task(worker: Any, node: dict[str, Any],
+                     mission: dict[str, Any]) -> TaskAssign:
+    """Susun TaskAssign via worker.build_task; fallback duck-type minimal.
+
+    Worker asli (BaseWorker) menyediakan ``build_task`` kontekstual (context
+    lazy + injeksi skill); FAKE worker test tanpa build_task mendapat
+    TaskAssign minimal dari kolom node + misi.
+    """
+    builder = getattr(worker, "build_task", None)
+    if builder is not None:
+        return await builder(node, mission)
+    from core.contracts import NODE_TYPE_TO_RUNNER, ContextPack, NodeType
+
+    node_type = NodeType(str(node["node_type"]))
+    return TaskAssign(
+        node_id=str(node["id"]), node_type=node_type, title=str(node["title"]),
+        acceptance_criteria=[str(a) for a in (node.get("acceptance_criteria") or [])],
+        context_pack=ContextPack(
+            mission_summary=str(mission.get("raw_input") or "")[:500],
+            node_brief=str(node["title"]),
+        ),
+        skill_refs=[str(s) for s in (node.get("skill_refs") or [])],
+        runner=NODE_TYPE_TO_RUNNER[node_type],
+        attempt=int(node.get("attempt") or 0) + 1,
+    )
