@@ -87,6 +87,8 @@ class FFmpegCtl:
         """Durasi media (detik) dari format.duration hasil probe."""
         info = await self.probe(path)
         raw = (info.get("format") or {}).get("duration")
+        if raw is None:
+            raise FFmpegError(f"duration tidak tersedia: {path.name}")
         try:
             return float(raw)
         except (TypeError, ValueError) as e:

@@ -206,6 +206,12 @@ class Orchestrator:
         setelah DECOMPOSE_ROUNDS ronde, atau bila validasi ulang DAG DB gagal.
         """
         self._resolve_defaults()
+        # Pasca-kondisi _resolve_defaults: semua komponen terpasang (mypy tidak
+        # bisa melihat pengisian lewat pemanggilan metode).
+        assert self.intake is not None
+        assert self.clarify is not None
+        assert self.decomposer is not None
+        assert self.validator is not None
 
         # Tahap 1 — Intake: goal mentah -> MissionSpec + asumsi + budget.
         intake_result = await _await_maybe(self.intake.parse(raw_goal))

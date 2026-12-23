@@ -151,6 +151,7 @@ class DebateRunner:
                 self.dag.transition, node_id, NodeState.READY, bump_attempt=True
             )
             fresh = await asyncio.to_thread(self.dag.get_node, node_id)
+            assert fresh is not None  # baru di-transition ke READY — node pasti ada
             await self.blackboard.apply(BlackboardDelta(
                 node_id=node_id, version=int(fresh["version"]),
                 fields={"debate_depth": depth + 1},

@@ -100,7 +100,10 @@ class NimEngine:
         self.limiter = AimdLimiter(settings.nim.limits)
         self.breaker = CircuitBreaker(db)
         self._events = EventsRepo(db)
-        self._last_storm_log = 0.0
+        # Sentinel -inf, bukan 0.0: time.monotonic() dihitung dari boot mesin;
+        # pada proses yang baru naik (< 60 dtk uptime), 0.0 menyebabkan storm
+        # pertama tertelan gap anti-spam (bug ditemukan via flake CI E-API-01).
+        self._last_storm_log = float("-inf")
         t = settings.nim.timeouts
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(
@@ -142,6 +145,7 @@ class NimEngine:
                 await self._sleep(self._rng.uniform(*gap))
                 outcome, result = await self._call_once(req, model, idx, max_tok, rotation)
                 if outcome == "success":
+                    assert result is not None  # kontrak _call_once: success selalu membawa result
                     return result
                 if outcome == "partial":
                     last_partial = result  # partial-save (E-API-02)

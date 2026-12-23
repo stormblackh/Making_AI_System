@@ -265,7 +265,7 @@ def serve(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
         try:
             req = json.loads(line)
         except json.JSONDecodeError as e:
-            resp = _error(None, PARSE_ERROR, f"parse error: {e}")
+            resp: dict[str, Any] | None = _error(None, PARSE_ERROR, f"parse error: {e}")
         else:
             resp = handle_request(req, settings=settings)
         if resp is not None:

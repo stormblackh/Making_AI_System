@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from core.ids import now_iso, parse_iso
 from core.session_memory import SteeringCommand
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from core.config_loader import Settings
-    from core.localguard.reswatch import ResourceSnapshot, ResourceWatch
+    from core.localguard.reswatch import ResourceSnapshot
     from core.session_memory import SessionMemory
     from core.state.db import Database
     from core.state.events_repo import EventsRepo
@@ -51,6 +51,17 @@ HEALTHY_LEVELS = ("ok", "high")
 RECOVER_STREAK = 2
 
 
+class ReswatchLike(Protocol):
+    """Kontrak struktural reswatch (duck-typing eksplisit untuk mypy).
+
+    Dipenuhi oleh ``ResourceWatch`` asli maupun adapter supervisor
+    (``_QueueAwareWatch`` di graceful_degradation.py) yang hanya me-replay
+    snapshot terklasifikasi — keduanya hanya dipanggil lewat ``check()``.
+    """
+
+    def check(self) -> ResourceSnapshot: ...
+
+
 class Sentinel:
     """Pemegang degradation ladder: pause/steering + reswatch + jendela sesi."""
 
@@ -60,7 +71,7 @@ class Sentinel:
         db: Database,
         events: EventsRepo,
         *,
-        reswatch: ResourceWatch | None = None,
+        reswatch: ReswatchLike | None = None,
         session_memory: SessionMemory | None = None,
         checkpoint: CheckpointRepo | None = None,
         session_started_iso: str | None = None,

@@ -120,6 +120,8 @@ class BackpressureController:
 
     async def _emit(self, kind: str, lane: str, total_depth: int, lane_depth: int) -> None:
         """Tulis event bila di luar jendela cooldown (ts di-set SEBELUM await)."""
+        if self.events is None:
+            return  # tanpa repo observability -> no-op (aevaluate sudah menyaring)
         now = self._clock()
         last = self._last_event_ts.get(kind)
         if last is not None and (now - last) < self._cooldown_s:

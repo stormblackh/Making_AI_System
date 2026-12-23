@@ -14,7 +14,7 @@ import asyncio
 import re
 import sqlite3
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -71,7 +71,7 @@ class Database:
             self._conn.commit()
             return cur.rowcount
 
-    def transaction(self, statements: list[tuple[str, Iterable[Any]]]) -> None:
+    def transaction(self, statements: Sequence[tuple[str, Sequence[Any]]]) -> None:
         """Batch tulis ATOMIK: semua sukses atau semua rollback (granular-commit)."""
         with self._write_lock:
             try:
@@ -97,7 +97,7 @@ class Database:
     async def aexecute(self, sql: str, params: Iterable[Any] = ()) -> int:
         return await asyncio.to_thread(self.execute, sql, params)
 
-    async def atransaction(self, statements: list[tuple[str, Iterable[Any]]]) -> None:
+    async def atransaction(self, statements: Sequence[tuple[str, Sequence[Any]]]) -> None:
         await asyncio.to_thread(self.transaction, statements)
 
     async def aquery_one(self, sql: str, params: Iterable[Any] = ()) -> dict[str, Any] | None:

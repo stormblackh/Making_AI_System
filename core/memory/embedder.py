@@ -84,6 +84,10 @@ class Embedder:
 
     async def _call_engine(self, texts: list[str], *, input_type: str) -> list[list[float]]:
         """Panggil engine.embed; toleran engine sync maupun async."""
+        if self._engine is None:
+            # Tak terjadi di jalur normal (pemanggil sudah guard None); ini
+            # penjaga kontrak agar tiping menyempit dan salah-panggil ketahuan.
+            raise RuntimeError("_call_engine tanpa engine — harus via embed_passages/query")
         raw = self._engine.embed(texts, input_type=input_type)
         if inspect.isawaitable(raw):
             raw = await raw

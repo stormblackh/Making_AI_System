@@ -20,6 +20,7 @@ import logging
 import math
 import re
 import threading
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -146,8 +147,11 @@ class PrometheusExporter:
     async def stop(self) -> None:
         """Hentikan server bersih & tunggu thread selesai; idempoten."""
         loop, stop_evt, server = self._loop, self._stop_evt, self._server
-        if loop is not None and loop.is_running() and (stop_evt is not None or server is not None):
-            loop.call_soon_threadsafe(stop_evt.set if stop_evt is not None else server.close)
+        if loop is not None and loop.is_running():
+            if stop_evt is not None:
+                loop.call_soon_threadsafe(stop_evt.set)
+            elif server is not None:
+                loop.call_soon_threadsafe(server.close)
         task, self._task = self._task, None
         if task is not None:
             try:
@@ -176,7 +180,7 @@ class PrometheusExporter:
         self._server = server
         stop_evt = asyncio.Event()
         self._stop_evt = stop_evt
-        sockets = server.sockets or []
+        sockets: Sequence[Any] = server.sockets or ()
         self._bound_port = sockets[0].getsockname()[1] if sockets else self._cfg.port
         self._started.set()
         logger.info("prometheus exporter: http://%s:%s%s", self._cfg.host,

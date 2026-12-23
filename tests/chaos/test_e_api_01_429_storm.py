@@ -136,7 +136,7 @@ async def test_429_storm_aimd_rotasi_event_dan_pencatatan(
     engine.pool.mark_429(1)
     engine.pool.mark_429(2)
     engine.pool.mark_429(3)
-    engine._last_storm_log = 0.0  # reset gap 1/menit agar storm ke-2 bisa tercatat
+    engine._last_storm_log = float("-inf")  # reset gap 1/menit agar storm ke-2 bisa tercatat
     result2 = await engine.chat(req, chain=["m1"])
     assert result2.content == "ok"
     storms = _payloads(events, "rate_storm")
@@ -151,3 +151,30 @@ async def test_429_storm_aimd_rotasi_event_dan_pencatatan(
     assert state["calls"] == len(calls_429) + len(calls_200)
     # Nilai key TIDAK PERNAH keluar: kolom llm_calls hanya memuat key_idx.
     assert {c["key_idx"] for c in calls_429} <= {1, 2, 3, 4, 5}
+
+
+async def test_rate_storm_tercatat_di_mesa_boot_awal(
+    make_nim, settings, db: Database, events: EventsRepo, fake_keys: list[str]
+) -> None:
+    """Regresi flake E-API-01: sentinel 0.0 menelan storm pertama saat
+    ``time.monotonic() < 60`` (mesin baru boot — lazim di CI/container).
+
+    Kunci: dengan sentinel ``-inf``, storm WAJIB tercatat pada menit pertama
+    uptime mesin apa pun.
+    """
+    import core.nimmesh.engine as engine_mod
+
+    real_monotonic = engine_mod.time.monotonic
+    engine_mod.time.monotonic = lambda: 5.0  # simulasikan boot 5 detik lalu
+    try:
+        engine = make_nim(lambda req: httpx.Response(200, json={"ok": True}))
+        assert engine._last_storm_log == float("-inf")
+        for idx in (1, 2, 3):  # >= STORM_KEYS key throttled
+            engine.pool.mark_429(idx)
+        await engine._maybe_rate_storm()
+    finally:
+        engine_mod.time.monotonic = real_monotonic
+
+    storms = _payloads(events, "rate_storm")
+    assert len(storms) == 1
+    assert storms[0]["keys_throttled"] == 3

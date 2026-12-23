@@ -337,7 +337,7 @@ def _librarian_job(ctx: Any) -> JobFn:
         res = await worker.run_task(
             _maint_task(ctx, "maintenance: decay arsip + audit cache", "")
         )
-        return f"ok={res.ok} {res.output[:200]}"
+        return f"ok={res.ok} {(res.output or '')[:200]}"
 
     return run
 
