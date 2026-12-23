@@ -343,6 +343,125 @@ class LoggingCfg(BaseModel):
     events_also_to_db: bool = True
 
 
+class PromptInjectionCfg(BaseModel):
+    """E-OBS-01 — detektor prompt injection (pola NemoGuard-style, offline)."""
+
+    enabled: bool = True
+    action: str = "block"  # block | warn
+    score_block: float = 0.7  # skor gabungan >= nilai ini -> blokir
+    score_flag: float = 0.35  # skor >= nilai ini -> tandai (flag saja)
+    patterns_file: str = ""  # opsional: regex tambahan, satu per baris
+
+
+class ContentSafetyCfg(BaseModel):
+    """E-OBS-02 — deteksi konten berbahaya pada output agen."""
+
+    enabled: bool = True
+    action: str = "block"  # block | warn
+    score_block: float = 0.7
+
+
+class TopicControlCfg(BaseModel):
+    """Kontrol topik — deteksi drift keluar dari scope misi."""
+
+    enabled: bool = True
+    relevance_floor: float = 0.2  # skor relevansi konteks misi di bawah ini -> flag
+
+
+class OutputGuardCfg(BaseModel):
+    """E-OBS-02 — guard output: blokir, retry model fallback, ban sementara."""
+
+    enabled: bool = True
+    scan_kinds: list[str] = Field(default_factory=lambda: ["code", "text"])
+    retry_with_fallback_model: bool = True
+    max_repeats_before_ban: int = 3
+    ban_cooldown_s: int = 900
+
+
+class GuardrailRateLimitCfg(BaseModel):
+    """Blokir sementara sumber input yang memicu guardrail berulang (E-OBS-01 #3)."""
+
+    max_triggers_per_window: int = 3
+    window_s: int = 600
+    cooldown_s: int = 900
+
+
+class GuardrailsCfg(BaseModel):
+    enabled: bool = True
+    prompt_injection: PromptInjectionCfg = Field(default_factory=PromptInjectionCfg)
+    content_safety: ContentSafetyCfg = Field(default_factory=ContentSafetyCfg)
+    topic_control: TopicControlCfg = Field(default_factory=TopicControlCfg)
+    output_guard: OutputGuardCfg = Field(default_factory=OutputGuardCfg)
+    rate_limit: GuardrailRateLimitCfg = Field(default_factory=GuardrailRateLimitCfg)
+
+
+class PrometheusCfg(BaseModel):
+    """Eksposisi /metrics Prometheus (text format v0.0.4, stdlib http)."""
+
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = 9101
+    path: str = "/metrics"
+    scrape_interval_s: int = 15
+
+
+class OtelCfg(BaseModel):
+    """Ekspor OTLP/HTTP JSON ke collector/Jaeger dari tabel distributed_traces."""
+
+    enabled: bool = False
+    endpoint: str = "http://127.0.0.1:4318/v1/traces"
+    export_interval_s: int = 30
+    batch_max_spans: int = 64
+    timeout_s: int = 10
+
+
+class GrafanaCfg(BaseModel):
+    dashboard_dir: str = "deploy/grafana/"
+    refresh_s: int = 30
+
+
+class ObservabilityExtCfg(BaseModel):
+    """Fase 8 — observability eksternal (fundasi data sudah ada di DB)."""
+
+    prometheus: PrometheusCfg = Field(default_factory=PrometheusCfg)
+    otel: OtelCfg = Field(default_factory=OtelCfg)
+    grafana: GrafanaCfg = Field(default_factory=GrafanaCfg)
+
+
+class BulkheadCfg(BaseModel):
+    """E-OBS-04 — isolasi resource per lane; satu lane jenuh tidak menyeret yang lain."""
+
+    enabled: bool = True
+    per_lane_slots: dict[str, int] = Field(
+        default_factory=lambda: {"control": 3, "critic": 2, "worker_chat": 4, "worker_media": 1}
+    )
+    default_slots: int = 2
+    queue_cap: int = 32  # kedalaman antrean per-bulkhead sebelum defer
+    saturated_action: str = "defer"  # defer | reject
+
+
+class BackpressureCfg(BaseModel):
+    """E-OBS-03 — tekan balik saat antrean menumpuk; tugas VIP tidak pernah ditolak."""
+
+    enabled: bool = True
+    queue_high_watermark: int = 40  # total antrean -> mulai shed (media dulu)
+    queue_reject_at: int = 80  # total antrean -> tolak tugas baru
+    lane_high_watermark: int = 16
+    vip_lanes: list[str] = Field(default_factory=lambda: ["control"])
+    shed_media_first: bool = True
+    cooldown_s: int = 60
+
+
+class MaintenanceCfg(BaseModel):
+    """Dispatch berkala librarian/skill_author (IMPLEMENTATION_STATUS §3.7)."""
+
+    enabled: bool = True
+    librarian_interval_s: int = 3600  # audit decay + cache tiap 1 jam runtime
+    skill_author_interval_s: int = 7200  # auto-authoring tiap 2 jam runtime
+    run_on_winddown: bool = True
+    max_tasks_per_run: int = 4
+
+
 class PathsCfg(BaseModel):
     workspace: str = "workspace/"
     state_db: str = "state/mais.db"
@@ -372,6 +491,11 @@ class Settings(BaseModel):
     endurance: EnduranceCfg
     logging: LoggingCfg
     paths: PathsCfg
+    guardrails: GuardrailsCfg = Field(default_factory=GuardrailsCfg)
+    observability: ObservabilityExtCfg = Field(default_factory=ObservabilityExtCfg)
+    bulkhead: BulkheadCfg = Field(default_factory=BulkheadCfg)
+    backpressure: BackpressureCfg = Field(default_factory=BackpressureCfg)
+    maintenance: MaintenanceCfg = Field(default_factory=MaintenanceCfg)
 
     root: Path = Field(exclude=True, default_factory=project_root)
 

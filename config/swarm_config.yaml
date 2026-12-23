@@ -275,7 +275,7 @@ endurance:
     heartbeat_s: 60
     node_transition: true
     session_final: true
-  backup: { on_windown: true, dir: "state/backups/", keep_days: 7 }
+  backup: { on_winddown: true, dir: "state/backups/", keep_days: 7 }
   wal_checkpoint_truncate: "quiet"
   degrade_ladder: [reduce_parallelism, freeze_media, skeleton, safe_stop]
 
@@ -296,3 +296,69 @@ paths:                              # tata letak terpadu (deviasi dari §8: work
   contracts: "contracts/"
   logs: "logs/"
   reports: "logs/report/"
+
+guardrails:                         # Fase 8 — E-OBS-01/02 (lihat core/guardrails/)
+  enabled: true
+  prompt_injection:
+    enabled: true
+    action: block                   # block | warn
+    score_block: 0.7                # skor gabungan >= ini -> blokir
+    score_flag: 0.35                # skor >= ini -> tandai saja
+    patterns_file: ""               # opsional: file regex tambahan (satu per baris)
+  content_safety:
+    enabled: true
+    action: block
+    score_block: 0.7
+  topic_control:
+    enabled: true
+    relevance_floor: 0.2            # relevansi konteks misi di bawah ini -> flag
+  output_guard:
+    enabled: true
+    scan_kinds: [code, text]
+    retry_with_fallback_model: true
+    max_repeats_before_ban: 3
+    ban_cooldown_s: 900
+  rate_limit:                       # blokir sementara sumber pemicu berulang
+    max_triggers_per_window: 3
+    window_s: 600
+    cooldown_s: 900
+
+observability:                      # Fase 8 — observability eksternal (default off; aktifkan saat stack deploy/ jalan)
+  prometheus:
+    enabled: false
+    host: "127.0.0.1"
+    port: 9101
+    path: "/metrics"
+    scrape_interval_s: 15
+  otel:
+    enabled: false
+    endpoint: "http://127.0.0.1:4318/v1/traces"   # OTLP/HTTP JSON (Jaeger all-in-one)
+    export_interval_s: 30
+    batch_max_spans: 64
+    timeout_s: 10
+  grafana:
+    dashboard_dir: "deploy/grafana/"
+    refresh_s: 30
+
+bulkhead:                           # Fase 8 — E-OBS-04: isolasi slot paralel per lane
+  enabled: true
+  per_lane_slots: { control: 3, critic: 2, worker_chat: 4, worker_media: 1 }
+  default_slots: 2
+  queue_cap: 32                     # kedalaman antrean per-bulkhead sebelum defer
+  saturated_action: defer           # defer | reject
+
+backpressure:                       # Fase 8 — E-OBS-03: tekan balik antrean
+  enabled: true
+  queue_high_watermark: 40          # total antrean -> mulai shed (media dulu)
+  queue_reject_at: 80               # total antrean -> tolak tugas baru
+  lane_high_watermark: 16
+  vip_lanes: [control]              # lane yang tidak pernah ditolak
+  shed_media_first: true
+  cooldown_s: 60
+
+maintenance:                        # dispatch berkala librarian/skill_author (STATUS §3.7)
+  enabled: true
+  librarian_interval_s: 3600        # audit decay + cache tiap 1 jam runtime
+  skill_author_interval_s: 7200     # auto-authoring tiap 2 jam runtime
+  run_on_winddown: true             # sekali saat wind-down sesi
+  max_tasks_per_run: 4
