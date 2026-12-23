@@ -2,7 +2,7 @@
 
 Sistem AI Multi-Agent Swarm otonom yang berjalan **lokal di satu laptop**, memproduksi tiga kelas output — **kode**, **riset**, dan **aset game (2D / 3D / video / audio)** — berbasis NVIDIA NIM (LLM/VLM/embedding), Pollinations.ai (2D image FLUX), edge-tts (TTS neural lokal), Blender headless (Geometry Nodes + PBR), dan FFmpeg.
 
-**Status: Fase 0–6 inti TERIMPLEMENTASI dan teruji — 348 unit/contract/chaos test hijau (100% offline), ruff bersih, 91 file source (~13.700 baris) + 36 file test (~8.150 baris).** Misi kode end-to-end terbukti di CI: plan → DAG → worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed**. Sisa pekerjaan (validasi API nyata, soak 12-jam, observability eksternal) dirinci di [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+**Status: Fase 0–6 + inti Fase 8 (guardrails, observability eksternal, bulkhead/backpressure, maintenance berkala) TERIMPLEMENTASI dan teruji — 465 unit/contract/chaos test hijau (100% offline), ruff bersih, 116 file source (~19.800 baris) + 66 file test (~13.700 baris), CI GitHub Actions aktif.** Misi kode end-to-end terbukti: plan → DAG → worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed** — kini dengan proteksi penuh jalur produksi (guard input/output, admission backpressure, bulkhead per lane). Sisa pekerjaan (validasi API nyata, soak 12-jam, NemoGuard model nyata) dirinci di [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ---
 
@@ -103,34 +103,54 @@ core/
   structured_output.py     # JSON ketat + repair-pass lokal + repair-pass LLM (E-API-03)
   orchestrator/            # intake → clarify → got_decompose → dag_validate →
   │                        # milestone → orchestrator (pipeline 6 tahap)
-  swarm/                   # scheduler, worker_base, divisions, sentinel, pool, workers/
-  localguard/              # guard, reaper, sandbox, reswatch
-  memory/                  # embedder, vectors, episodic (decay), cache (gate 0.98)
+  swarm/                   # scheduler, worker_base, divisions, sentinel, pool,
+  │                        # debate (kritik/arbitrase), maintenance (librarian/
+  │                        # skill_author berkala), guards (fasad proteksi lane), workers/
+  localguard/              # guard, reaper, sandbox, reswatch (RAM/disk/termal/fd)
+  memory/                  # embedder, vectors (stats/bloat/defrag), episodic (decay), cache
   skills/                  # registry, loader (T0/T1/T2), matcher, author
+  guardrails/              # E-OBS-01/02: prompt-injection, content-safety, topic,
+  │                        # output-guard (retry fallback + ban model), pipeline
+  bulkhead.py backpressure.py graceful_degradation.py   # E-OBS-03/04
   pollinations_client.py edge_tts_client.py ffmpeg_ctl.py blender_ctl.py
   trimesh_validator.py session_memory.py self_healing.py
   watchdog.py health_check.py endurance_monitor.py
-  observability/           # trace_recorder (distributed_traces), metrics_hourly, report
+  observability/           # trace_recorder, metrics_hourly, report + prometheus_client
+  │                        # (/metrics), opentelemetry_tracer (OTLP→Jaeger),
+  │                        # grafana_dashboard (8 panel JSON)
   main_entry.py            # CLI mais: plan / run / resume / status / report / probe
 assets/                    # Pabrik aset: validators, art2d, three_d (fallback trimesh),
                            # video (slideshow fallback), audio (placeholder fallback)
 ui/dashboard.py            # Streamlit (monitor + galeri + kirim misi)
 mcp/                       # Server MCP JSON-RPC stdio (filesystem + blender)
 skills/                    # 7 seed SKILL.md + index.yaml + _auto/ (auto-authoring)
+deploy/                    # docker-compose prometheus+grafana+jaeger + provisioning
 tools/                     # preflight.sh, probe_endpoints.py, chaos.py, bench.py
 scripts/                   # watchdog_main.py, reset_state.py, setup_env.sh
-tests/                     # 36 file: unit/ + chaos/ — 348 test, semua offline
+tests/                     # 66 file: unit/ + chaos/ — 465 test, semua offline
 ```
 
 ## Testing
 
 ```bash
-python -m pytest tests/ -q        # 348 passed (unit + chaos, TANPA jaringan)
+python -m pytest tests/ -q        # 465 passed (unit + chaos, TANPA jaringan)
 ruff check .                      # 0 error
 python -m tools.chaos 429-storm   # skenario chaos manual
 ```
 
-Seluruh test memakai `httpx.MockTransport` (sesuai ROADMAP §5 "mock httpx transport layer") — tidak ada panggilan API sungguhan; test E2E `tests/unit/test_e2e_mission.py` menjalankan misi fizzbuzz lengkap: plan → DAG 2 node → coder worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed**; artifacts + session timeline + llm_calls + events tercatat; laporan harian tertulis. Chaos suite `tests/chaos/` mengunci E-API-01 (429 storm + AIMD + rate_storm), E-API-02 (stream hang partial-save + breaker skip), E-API-03 (truncation + repair), E-END-04 (crash-recovery idempoten), E-LOC-01 (zombie kill), E-MED-02 (GLB regen ≤ 3), E-SW-04 (cycle runtime).
+Seluruh test memakai `httpx.MockTransport` (sesuai ROADMAP §5 "mock httpx transport layer") — tidak ada panggilan API sungguhan; test E2E `tests/unit/test_e2e_mission.py` menjalankan misi fizzbuzz lengkap: plan → DAG 2 node → coder worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed** (kini melewati guard input, admission backpressure, bulkhead lane, dan output guard di jalur produksi); artifacts + session timeline + llm_calls + events tercatat; laporan harian tertulis. Chaos suite `tests/chaos/` (14 file) mengunci E-API-01 (429 storm + AIMD), E-API-02 (stream hang partial-save + breaker otomatis), E-API-03 (truncation + repair), E-END-03 (fd leak → event + pulih), E-END-04 (crash-recovery idempoten), E-LOC-01 (zombie kill), E-LOC-02 (blender crash mid-render → retry fresh-process → fallback trimesh), E-MED-02 (GLB regen ≤ 3), E-MEM-01 (vector bloat → arsip + VACUUM), E-SW-04 (cycle runtime), E-OBS-01 (prompt injection → blokir + rate-limit source), E-OBS-02 (model poisoning → retry fallback + ban), E-OBS-03 (resource exhaustion → shed/reject + VIP lolos), E-OBS-04 (cascading failure → isolasi lane).
+
+## Observability Eksternal (opsional, Fase 8)
+
+```bash
+# 1. Nyalakan stack monitoring (prometheus :9090, grafana :3000, jaeger :16686)
+cd deploy && docker compose up -d
+# 2. Aktifkan flag di config/swarm_config.yaml:
+#    observability: { prometheus: { enabled: true }, otel: { enabled: true } }
+# 3. Jalankan misi — /metrics tersedia di 127.0.0.1:9101, trace mengalir ke Jaeger
+python -m core.main_entry run latest
+```
+Dashboard Grafana "MAIS" (8 panel: RPM/latency/error per model, queue per lane, RAM/disk/CPU, ladder+breaker, guardrail events, cache hit) ter-provision otomatis. Rincian: [deploy/README.md](deploy/README.md).
 
 ## Deviasi Terdokumentasi dari Blueprint
 
@@ -143,10 +163,11 @@ Seluruh test memakai `httpx.MockTransport` (sesuai ROADMAP §5 "mock httpx trans
 7. **Structured output tanpa paket `instructor`** — implementasi sendiri (skema-in-prompt + Pydantic + repair lokal + repair-pass LLM) sesuai prinsip "dependensi minimal" ROADMAP §1; perilaku E-API-03 penuh.
 8. **Migrasi 002**: lepas FK `artifacts.task_id → task_queue.id` karena baris antrean bersifat transien.
 9. **Sandbox network-deny**: `python -I` ternyata mengabaikan `PYTHONPATH`, sehingga sitecustomize dimuat via bootstrap `_sbx_run.py` (memuat netdeny + runpy) — netdeny tetap efektif (socket.socket → RuntimeError).
-10. **Breaker tidak otomatis mencatat partial-stream** (hanya 5xx/network): pola hang dicatat worker/watchdog via `breaker.record(ok=False)`; chaos E-API-02 mengunci persist + efek skip-nya.
+10. **~~Breaker tidak otomatis mencatat partial-stream~~ TERPECAHKAN di W5**: engine kini otomatis `breaker.record(ok=False)` + event saat stream berakhir tanpa penanda selesai; chaos E-API-02 mengunci jalur otomatis ini.
 11. **Preflight**: disk < 20 GB / RAM < 8 GB = WARN (tidak fatal) supaya dev di sandbox kecil tetap lolos; promosikan ke fatal di laptop target.
 12. **`llm_calls.task_id` tidak pernah diisi worker** (baris antrean transien; FK) — hanya `mission_id`; task_id dipakai untuk idempotensi `retries`/`artifacts`.
-13. **`core/swarm/pool.py` 549 baris** (melebihi batas 400 CONVENTIONS) — loop eksekusi utama tidak dapat dipecah file tanpa memecah kepemilikan; kandidat refactor: ekstrak `debate.py`.
+13. **~~`core/swarm/pool.py` 549 baris~~ TERPECAHKAN di W5**: kini 378 baris — debate diekstrak ke `core/swarm/debate.py`, pabrik worker/critic ke `core/swarm/divisions.py`, `build_task` ke `core/swarm/worker_base.py`, adapter maintenance ke `core/swarm/maintenance.py`.
+14. **Guardrails memakai detektor heuristik offline** (bukan model NemoGuard nyata): akurasi korpus internal 110 sampel = 100% / FP 0 — upgrade ke model NIM (mis. `nvidia/nemotron-safety` / JailbreakDetect) bisa ditambah sebagai kategori skor tambahan saat API key aktif; kontrak `GuardVerdict` sudah siap.
 
 ## Lisensi
 
