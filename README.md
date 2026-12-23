@@ -2,7 +2,7 @@
 
 Sistem AI Multi-Agent Swarm otonom yang berjalan **lokal di satu laptop**, memproduksi tiga kelas output — **kode**, **riset**, dan **aset game (2D / 3D / video / audio)** — berbasis NVIDIA NIM (LLM/VLM/embedding), Pollinations.ai (2D image FLUX), edge-tts (TTS neural lokal), Blender headless (Geometry Nodes + PBR), dan FFmpeg.
 
-**Status: Fase 0–6 + inti Fase 8 (guardrails, observability eksternal, bulkhead/backpressure, maintenance berkala) TERIMPLEMENTASI dan teruji — 465 unit/contract/chaos test hijau (100% offline), ruff bersih, 116 file source (~19.800 baris) + 66 file test (~13.700 baris), CI GitHub Actions aktif.** Misi kode end-to-end terbukti: plan → DAG → worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed** — kini dengan proteksi penuh jalur produksi (guard input/output, admission backpressure, bulkhead per lane). Sisa pekerjaan (validasi API nyata, soak 12-jam, NemoGuard model nyata) dirinci di [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+**Status: Fase 0–6 + inti Fase 8 (guardrails, observability eksternal, bulkhead/backpressure, maintenance berkala) TERIMPLEMENTASI dan teruji — 466 unit/contract/chaos test hijau (100% offline), ruff + mypy bersih (0 error, 116 file source), 116 file source (~19.800 baris) + 66 file test (~13.700 baris), CI GitHub Actions aktif (ruff → mypy → pytest).** Misi kode end-to-end terbukti: plan → DAG → worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed** — kini dengan proteksi penuh jalur produksi (guard input/output, admission backpressure, bulkhead per lane). Sisa pekerjaan (validasi API nyata, soak 12-jam, NemoGuard model nyata) dirinci di [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ---
 
@@ -127,14 +127,15 @@ skills/                    # 7 seed SKILL.md + index.yaml + _auto/ (auto-authori
 deploy/                    # docker-compose prometheus+grafana+jaeger + provisioning
 tools/                     # preflight.sh, probe_endpoints.py, chaos.py, bench.py
 scripts/                   # watchdog_main.py, reset_state.py, setup_env.sh
-tests/                     # 66 file: unit/ + chaos/ — 465 test, semua offline
+tests/                     # 66 file: unit/ + chaos/ — 466 test, semua offline
 ```
 
 ## Testing
 
 ```bash
-python -m pytest tests/ -q        # 465 passed (unit + chaos, TANPA jaringan)
+python -m pytest tests/ -q        # 466 passed (unit + chaos, TANPA jaringan)
 ruff check .                      # 0 error
+python -m mypy core/ tools/ mcp/ ui/ scripts/ assets/   # 0 error
 python -m tools.chaos 429-storm   # skenario chaos manual
 ```
 

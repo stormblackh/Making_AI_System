@@ -3,6 +3,40 @@
 Format: satu seksi per gelombang implementasi; angka test = hasil `pytest`
 nyata pada akhir gelombang (kalibrasi ulang selalu via pytest, bukan klaim).
 
+## w5.1 — Hardening kualitas: mypy penuh + perbaikan flake E-API-01 (Des 2026)
+
+**466 test hijau (+1 regresi baru); ruff bersih; `mypy` 0 error di 116 file
+sumber (`core/ tools/ mcp/ ui/ scripts/ assets/`) — deviasi DoD v1.0 (ruff/
+mypy/pytest) tertutup penuh.**
+
+### Diperbaiki
+- **Flake E-API-01 (bug produksi nyata)**: sentinel `0.0` pada jendela anti-spam
+  `rate_storm` menelan event pertama bila `time.monotonic() < 60` — yaitu proses
+  yang naik < 1 menit setelah boot mesin (CI runner / container baru). Sentinel
+  kini `-inf`; regresi dikunci test `test_rate_storm_tercatat_di_mesa_boot_awal`
+  (jam dipatch ke uptime 5 dtk).
+
+### Ditambahkan
+- Langkah `mypy` di CI GitHub Actions (ruff → mypy → pytest, 3.11/3.12).
+
+### Diubah (kalibrasi tiping, tanpa perubahan perilaku)
+- `Database.transaction/atransaction`: parameter `list[...]` → `Sequence[...]`
+  (kovarian — menghapus 3 error invariance di episodic/worker_base tanpa cast).
+- `Sentinel.reswatch`: `ResourceWatch | None` → `ReswatchLike | None` (`Protocol`
+  struktural `check() -> ResourceSnapshot`) — adapter `_QueueAwareWatch`
+  (graceful_degradation) kini tiping-aman tanpa subclass paksa.
+- Guard None eksplisit: `BackpressureController._emit` (no-op tanpa repo),
+  `Embedder._call_engine` (RuntimeError kontrak), `debate.py` node segar
+  (assert pasca-transition), `orchestrator.plan` (assert pasca-_resolve_defaults),
+  `ffmpeg.duration_s` (None → FFmpegError), stop/select server prometheus,
+  annotasi `resp` di kedua MCP server.
+
+### Menyusul (butuh kunci API / perangkat / keputusan)
+- Fase 7 acceptance: 3 misi referensi + soak 12 jam NYATA (butuh `config/keys.env`).
+- Validasi jalur Blender asli (`--background --factory-startup --python`).
+- Integrasi model NemoGuard nyata (opsional; heuristik saat ini 100% di korpus).
+- LICENSE (menunggu keputusan pemilik repo).
+
 ## w5 — Fase 8: Guardrails, Observability Eksternal, Bulkhead/Backpressure (Des 2026)
 
 **465 test hijau; ruff bersih.** Enam paket paralel (a-f) + wiring integrator.
@@ -56,7 +90,7 @@ nyata pada akhir gelombang (kalibrasi ulang selalu via pytest, bukan klaim).
 - Fase 7 acceptance: 3 misi referensi + soak 12 jam NYATA (butuh `config/keys.env`).
 - Validasi jalur Blender asli (`--background --factory-startup --python`).
 - Integrasi model NemoGuard nyata (opsional; heuristik saat ini 100% di korpus).
-- `mypy` penuh (deviasi DoD; baseline saat ini ruff+pytest).
+- `mypy` penuh (deviasi DoD; baseline saat ini ruff+pytest) — **SELESAI di w5.1**.
 - LICENSE (menunggu keputusan pemilik repo).
 
 ## w4 — CLI, e2e misi nyata, chaos suite (348 test) — lihat git log
