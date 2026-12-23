@@ -3,6 +3,7 @@
 Offline penuh: settings/db/events + fake_nim dari conftest; worker/critic
 disuntik sebagai kelas FAKE duck-type (run_task/build_task/KIND/agent_id)
 sehingga test tidak bergantung modul core.swarm.workers.* (dibangun paralel).
+Test debate/arbitrase dipindah ke test_debate.py (W5-d; DebateRunner).
 """
 
 from __future__ import annotations
@@ -10,7 +11,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import httpx
 import pytest
 
 from core.contracts import (
@@ -26,7 +26,6 @@ from core.contracts import (
 )
 from core.state.dag_repo import DagRepo
 from core.swarm.pool import SwarmPool
-from tests.conftest import build_sse
 
 
 @pytest.fixture()
@@ -235,57 +234,6 @@ async def test_worker_exhausted_to_dlq_mission_failed(db, settings, events, fake
     assert dag.get_mission(mission)["status"] == "failed"
     dlq = db.query_one("SELECT COALESCE(SUM(tasks_dlq), 0) AS n FROM metrics_hourly")
     assert int(dlq["n"]) == 1
-
-
-async def test_debate_round_bumps_depth_then_pass(db, settings, events, fake_nim, fast_gap):
-    """Critic menolak ronde-1 → debate (debate_depth=1, attempt+1) → passed."""
-    dag = DagRepo(db)
-    mission, node_id = build_single_node_dag(dag, NodeType.RESEARCH)
-    worker, critic = FakeWorker(), FakeCritic(fail_first=1)
-    pool = make_pool(settings, db, events, fake_nim,
-                     workers=all_workers(worker), critics={"auditor": critic,
-                                                            "vision_qa": critic})
-    result = await pool.run_mission(mission)
-
-    assert result["status"] == "completed"
-    node = dag.get_node(node_id)
-    assert node["state"] == "passed"
-    assert node["debate_depth"] == 1
-    assert node["attempt"] == 1
-    rounds = events.recent(kind="debate_round")
-    assert len(rounds) == 1
-    assert payload_of(events, "debate_round") == {
-        "node_id": node_id, "depth": 1, "mission_id": mission,
-    }
-
-
-async def test_arbitration_pass_after_debate_exhausted(db, settings, events, make_nim, fast_gap):
-    """Critic selalu menolak → 2 ronde debat → arbitrase LLM router final pass."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            text=build_sse(json.dumps({"final": "pass", "note": "hasil layak dipakai"})),
-            headers={"content-type": "text/event-stream"},
-        )
-
-    engine = make_nim(handler)
-    dag = DagRepo(db)
-    mission, node_id = build_single_node_dag(dag, NodeType.RESEARCH)
-    worker, critic = FakeWorker(), FakeCritic(fail_first=99)
-    pool = make_pool(settings, db, events, engine,
-                     workers=all_workers(worker), critics={"auditor": critic,
-                                                            "vision_qa": critic})
-    result = await pool.run_mission(mission)
-
-    assert result["status"] == "completed"
-    node = dag.get_node(node_id)
-    assert node["state"] == "passed"
-    assert node["debate_depth"] == 2  # max_depth habis sebelum arbitrase
-    assert len(events.recent(kind="debate_round")) == 2
-    arbitrated = payload_of(events, "debate_arbitrated")
-    assert arbitrated["final"] == "pass"
-    assert arbitrated["node_id"] == node_id
 
 
 async def test_media_freeze_defers_asset_node(db, settings, events, fake_nim, fast_gap):

@@ -6,7 +6,8 @@ Pipeline per model dalam chain (E-API-01/02/04/11):
      pick LRU -> limiter.allow -> (c) jitter gap via sleep_fn -> adapter
   d. hasil: 429 -> AIMD + key cooldown -> key lain; 5xx/jaringan -> breaker
      + backoff full-jitter (base 2 s, cap 60 s); partial (finish None) ->
-     1x retry max_tokens -50% lalu pindah key/model (E-API-02); 401/403 ->
+     1x retry max_tokens -50% lalu pindah key/model, plus record breaker
+     otomatis + event partial_stream_breaker (E-API-02, W5-d); 401/403 ->
      key dead (E-API-05); 4xx lain -> tanpa retry, model berikutnya (§8.1).
   e. chain habis -> AllModelsFailed (partial terakhir disimpan bila ada).
 
@@ -144,6 +145,15 @@ class NimEngine:
                     return result
                 if outcome == "partial":
                     last_partial = result  # partial-save (E-API-02)
+                    # W5-d (menutup deviasi README #10): stream berakhir tanpa
+                    # penanda selesai penuh dan teks parsial tersimpan -> pola
+                    # hang dicatat OTOMATIS ke breaker (bukan hanya 5xx/jaringan)
+                    # + event partial_stream_breaker; stream normal tak tersentuh.
+                    self.breaker.record(model, idx, ok=False)
+                    await self._events.alog(
+                        "partial_stream_breaker", "warn",
+                        {"model": model, "key_idx": idx},
+                    )
                     if partial_retried:
                         break  # 2x partial -> fallback model
                     partial_retried = True

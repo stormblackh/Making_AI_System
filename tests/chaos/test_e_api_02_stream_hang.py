@@ -10,13 +10,17 @@ Yang dikunci regresi:
   (b) model-1 selalu hang, model-2 sehat -> sukses penuh via model-2
       (fallback chain); percobaan hang tercatat di ``llm_calls``
       (error_code 'timeout'); pola hang dicatat ke breaker -> baris
-      ``model_health.breaker`` != 'closed' -> chat berikut melewati model-1.
+      ``model_health.breaker`` != 'closed' -> chat berikut melewati model-1;
+  (c) partial-save OTOMATIS dicatat engine ke breaker (W5-d, menutup
+      deviasi README #10): 2 panggilan chat x 2 percobaan partial = 4 record
+      otomatis >= fail_threshold 3 -> breaker OPEN tanpa record manual;
+      tiap percobaan partial menulis event ``partial_stream_breaker`` (warn);
+  (d) stream normal (finish_reason + [DONE]) -> breaker TIDAK tersentuh:
+      state tetap 'closed', err_rate_15m 0.0, tanpa event partial.
 
-Catatan implementasi: engine saat ini TIDAK mengirim kegagalan partial ke
-breaker (hanya 5xx/jaringan). Sesuai pembelajaran E-API-02 ("model dengan
-pola hang dicatat di model_health"), test men-drive ``engine.breaker.record``
-langsung — sebagaimana layer worker/watchdog produksi melakukannya — lalu
-memverifikasi persistensi + efek fungsionalnya (model dilewati).
+Sejak W5-d engine mencatat partial-stream ke breaker secara otomatis; test
+(b) tetap men-drive ``engine.breaker.record`` manual sebagai regresi persist
+``model_health`` + efek skip model (jalur legacy tetap didukung).
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ import pytest
 from core.config_loader import Settings
 from core.nimmesh import AllModelsFailed, ChatRequest
 from core.state.db import Database
+from core.state.events_repo import EventsRepo
 from tests.conftest import build_sse
 
 _HANG_MODEL = "model-hang"
@@ -158,3 +163,60 @@ async def test_hang_fallback_model2_dan_breaker_model_health(
     assert result2.model == _OK_MODEL
     assert state["hang_calls"] == 2  # tidak bertambah — model-1 di-skip
     assert len(db.query_all("SELECT * FROM llm_calls WHERE model=?", (_HANG_MODEL,))) == 2
+
+
+async def test_partial_stream_auto_records_breaker(
+    make_nim, fast_gap, db: Database, events: EventsRepo
+) -> None:
+    """(c) Partial-save otomatis → breaker.record dari ENGINE (bukan manual).
+
+    Dua panggilan chat × (1 partial + 1 retry) = 4 percobaan partial →
+    4 record otomatis ≥ fail_threshold 3 → breaker OPEN; setiap percobaan
+    partial menulis event partial_stream_breaker (severity warn).
+    """
+    handler, state = hang_handler("potongan panjang")
+    engine = make_nim(handler)
+    req = ChatRequest(model=_HANG_MODEL, messages=[{"role": "user", "content": "halo"}])
+
+    assert engine.breaker.state(_HANG_MODEL) == "closed"
+    for _ in range(2):
+        with pytest.raises(AllModelsFailed):
+            await engine.chat(req, chain=[_HANG_MODEL])
+
+    # 4 percobaan partial → 4 record OTOMATIS dari engine → OPEN (threshold 3).
+    assert state["calls"] == 4
+    assert engine.breaker.state(_HANG_MODEL) == "open"
+    row = db.query_one("SELECT breaker FROM model_health WHERE model=?", (_HANG_MODEL,))
+    assert row is not None
+    assert row["breaker"] == "open"
+    # Event per percobaan partial (severity warn, tanpa nilai key).
+    partial_events = events.recent(kind="partial_stream_breaker")
+    assert len(partial_events) == 4
+    assert {e["severity"] for e in partial_events} == {"warn"}
+    payloads = [json.loads(e["payload"]) for e in partial_events]
+    assert {p["model"] for p in payloads} == {_HANG_MODEL}
+    assert all(isinstance(p["key_idx"], int) for p in payloads)
+
+
+async def test_normal_stream_leaves_breaker_untouched(
+    make_nim, fast_gap, db: Database, events: EventsRepo
+) -> None:
+    """(d) Stream normal → TIDAK ada record breaker gagal / event partial."""
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=build_sse("utuh"), headers=_SSE_HEADERS)
+
+    engine = make_nim(ok_handler)
+    req = ChatRequest(model=_OK_MODEL, messages=[{"role": "user", "content": "halo"}])
+
+    result = await engine.chat(req, chain=[_OK_MODEL])
+
+    assert result.partial is False
+    assert result.finish_reason == "stop"
+    # Breaker tidak berubah: state closed, tanpa kegagalan tercatat.
+    assert engine.breaker.state(_OK_MODEL) == "closed"
+    assert engine.breaker.err_rate_15m(_OK_MODEL) == 0.0
+    assert events.recent(kind="partial_stream_breaker") == []
+    row = db.query_one("SELECT breaker FROM model_health WHERE model=?", (_OK_MODEL,))
+    assert row is not None
+    assert row["breaker"] == "closed"

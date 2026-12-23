@@ -1,0 +1,14 @@
+# Datasource Prometheus untuk Grafana (provisioning otomatis, Fase 8).
+# uid HARUS sama dengan DATASOURCE_UID di core/observability/grafana_dashboard.py.
+apiVersion: 1
+
+datasources:
+  - name: MAIS Prometheus
+    uid: mais-prom
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090 # nama service di docker-compose network
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s # samakan dgn scrape_interval prometheus.yml

@@ -13,6 +13,7 @@ import core.paths as paths
 from core.ids import now_iso, parse_iso
 from core.localguard.reswatch import ResourceSnapshot
 from core.session_memory import SessionMemory
+from core.swarm.maintenance import MaintenanceScheduler
 from core.swarm.sentinel import Sentinel
 
 
@@ -166,3 +167,73 @@ async def test_evaluate_returns_current_level(db, settings, events) -> None:
     n_before = len(events.recent(kind="degrade"))
     await sent.evaluate()
     assert len(events.recent(kind="degrade")) == n_before
+
+
+# ------------------------------------------------------------------ W5-F: maintenance
+
+
+class StubMaintenance:
+    """Stub scheduler W5-F: mencatat panggilan due/maybe_spawn/run_winddown."""
+
+    def __init__(self) -> None:
+        self.due_calls = 0
+        self.spawn_calls = 0
+        self.winddown_calls = 0
+
+    def due(self, now=None):  # noqa: ANN201 — stub tanpa tipe ketat
+        self.due_calls += 1
+        return []
+
+    def maybe_spawn(self, now=None):  # noqa: ANN201 — stub tanpa tipe ketat
+        self.spawn_calls += 1
+        self.due()  # maybe_spawn nyata memanggil due() internal
+        return None
+
+    async def run_winddown(self):  # noqa: ANN201 — stub, return diabaikan sentinel
+        self.winddown_calls += 1
+        return None
+
+
+async def test_tick_calls_maybe_spawn(db, settings, events) -> None:
+    """(W5-F #9) Tiap evaluate() memanggil maintenance.maybe_spawn (due dipanggil)."""
+    stub = StubMaintenance()
+    sent = Sentinel(settings, db, events, maintenance=stub)
+    await sent.evaluate()
+    await sent.evaluate()
+    assert stub.spawn_calls == 2  # satu per tick
+    assert stub.due_calls == 2
+    assert stub.winddown_calls == 0  # belum wind-down
+
+
+async def test_winddown_runs_maintenance_once(db, settings, events) -> None:
+    """(W5-F) hard_max → event wind_down + run_winddown sekali (tidak diulang)."""
+    stub = StubMaintenance()
+    sent = Sentinel(
+        settings,
+        db,
+        events,
+        reswatch=FakeReswatch("ok"),
+        session_started_iso=iso_hours_ago(hours=15),  # hard_max_hours = 14
+        maintenance=stub,
+    )
+    await sent.evaluate()
+    assert sent.should_stop() is True
+    assert len(payloads(events, "wind_down")) == 1
+    assert stub.winddown_calls == 1
+    assert stub.spawn_calls == 1
+    # Evaluate ulang: event wind_down & maintenance wind-down tetap sekali.
+    await sent.evaluate()
+    assert len(payloads(events, "wind_down")) == 1
+    assert stub.winddown_calls == 1
+
+
+async def test_default_maintenance_lazy_built_once(db, settings, events) -> None:
+    """(W5-F) maintenance=None → dibangun lazy satu kali; tick awal tanpa job."""
+    sent = Sentinel(settings, db, events)
+    m1 = sent.maintenance
+    assert isinstance(m1, MaintenanceScheduler)
+    assert sent.maintenance is m1  # dibangun sekali, lalu dipakai ulang
+    await sent.evaluate()
+    # Baru "lahir" (interval belum lewat) → tidak ada job yang dijalankan.
+    assert events.recent(kind="maintenance_run") == []
+    assert events.recent(kind="maintenance_noop") == []

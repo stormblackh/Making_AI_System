@@ -1,0 +1,17 @@
+# prometheus.yml — konfigurasi scrape untuk stack observability MAIS (Fase 8).
+# Target: exporter MAIS (PrometheusExporter) di host, default 127.0.0.1:9101/metrics.
+#
+# Catatan Linux: `host.docker.internal` tidak tersedia secara default di Docker
+# Engine Linux — lihat deploy/README.md bagian troubleshooting untuk override
+# (extra_hosts host-gateway atau network_mode: host).
+global:
+  scrape_interval: 15s # samakan dgn observability.prometheus.scrape_interval_s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: mais
+    metrics_path: /metrics # = observability.prometheus.path
+    static_configs:
+      - targets: ["host.docker.internal:9101"]
+        labels:
+          service: mais

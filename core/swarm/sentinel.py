@@ -11,20 +11,26 @@ Satu siklus `evaluate()` (dipanggil SwarmPool / watchdog):
       STEER <teks> (file steering.md dikonsumsi sekali);
   (b) reswatch lokal: level "critical" → turun 1 anak tangga + event `degrade`;
       level ok/high selama 2 sampel berturut-turut → naik 1 + event `recover`;
-  (c) jendela sesi: usia > hard_max_hours → safe_stop penuh + event `wind_down`;
+  (c) jendela sesi: usia > hard_max_hours → safe_stop penuh + event `wind_down`
+      (sekaligus memicu maintenance wind-down, lihat (e));
       usia > window_hours → event `window_soft_limit` sekali saja;
-  (d) heartbeat: checkpoint kind='heartbeat' berisi {level, paused} tiap siklus.
+  (d) heartbeat: checkpoint kind='heartbeat' berisi {level, paused} tiap siklus;
+  (e) maintenance (W5-F): tiap siklus memanggil
+      ``self.maintenance.maybe_spawn()`` — dispatch berkala librarian &
+      skill_author (``core/swarm/maintenance.py``) bila jatuh tempo.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import TYPE_CHECKING
 
 from core.ids import now_iso, parse_iso
 from core.session_memory import SteeringCommand
 from core.state.checkpoint import CheckpointRepo
+from core.swarm.maintenance import MaintenanceScheduler
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -34,6 +40,8 @@ if TYPE_CHECKING:
     from core.session_memory import SessionMemory
     from core.state.db import Database
     from core.state.events_repo import EventsRepo
+
+logger = logging.getLogger("mais.sentinel")
 
 # Nama level normal (di bawah anak tangga pertama ladder).
 LEVEL_NORMAL = "L0"
@@ -57,6 +65,7 @@ class Sentinel:
         checkpoint: CheckpointRepo | None = None,
         session_started_iso: str | None = None,
         clock: Callable[[], float] = time.monotonic,
+        maintenance: MaintenanceScheduler | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -73,6 +82,24 @@ class Sentinel:
         self._wind_down_sent = False
         self.session_started_iso = session_started_iso
         self._clock = clock
+        # W5-F: scheduler maintenance; None -> dibangun lazy (properti bawah).
+        self._maintenance = maintenance
+
+    # ------------------------------------------------------------- maintenance (W5-F)
+
+    @property
+    def maintenance(self) -> MaintenanceScheduler:
+        """Scheduler dispatch berkala librarian/skill_author (lazy, sekali).
+
+        Instance default memakai job no-op (hanya event ``maintenance_noop``)
+        karena membangun LibrarianWorker/SkillAuthorWorker butuh engine NIM +
+        WorkerContext milik pool — wiring job NYATA dilakukan integrator pusat
+        (pool/main_entry) lewat suntikan ``maintenance=`` atau job callables;
+        sentinel tidak boleh menyentuh NIM.
+        """
+        if self._maintenance is None:
+            self._maintenance = MaintenanceScheduler(self.settings, self.db)
+        return self._maintenance
 
     # ------------------------------------------------------------- level ladder
 
@@ -131,7 +158,20 @@ class Sentinel:
             "heartbeat",
             state={"level": self.level(), "paused": self.paused},
         )
+        # (e) W5-F: dispatch berkala maintenance (non-blocking, best-effort).
+        self._spawn_maintenance()
         return self.level()
+
+    def _spawn_maintenance(self) -> None:
+        """Panggil ``maintenance.maybe_spawn()``; galat apa pun diabaikan.
+
+        Maintenance adalah pelengkap — kegagalannya tidak boleh mengganggu
+        siklus sentinel (ladder/heartbeat tetap jalan).
+        """
+        try:
+            self.maintenance.maybe_spawn()
+        except Exception as exc:  # noqa: BLE001 — best-effort, jangan ganggu siklus
+            logger.warning("maintenance maybe_spawn gagal (diabaikan): %r", exc)
 
     # ------------------------------------------------------------- sub-langkah
 
@@ -189,6 +229,12 @@ class Sentinel:
                         "hard_max_hours": session.hard_max_hours,
                     },
                 )
+                # W5-F: maintenance wind-down sekali per sesi; gagal maintenance
+                # tidak boleh menggagalkan wind-down sentinel.
+                try:
+                    await self.maintenance.run_winddown()
+                except Exception as exc:  # noqa: BLE001 — best-effort saja
+                    logger.warning("maintenance wind-down gagal (diabaikan): %r", exc)
         elif age_h > float(session.window_hours) and not self._soft_limit_sent:
             self._soft_limit_sent = True
             await self.events.alog(

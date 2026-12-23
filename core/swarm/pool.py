@@ -1,11 +1,12 @@
 """pool — SwarmPool: worker pool + loop eksekusi misi end-to-end (W3-c).
 
 Loop `run_mission`: cek sentinel (pause/safe-stop) → enqueue node ready → pop
-antrean → eksekusi worker (span trace + hard timeout) → kritik critic → passed
-| debat/arbitrasi | self-healing requeue/DLQ. SEMUA transisi state lewat
-`DagRepo.transition` (legal menurut LEGAL_TRANSITIONS); kejadian penting →
-EventsRepo. Worker asli di-import LAZY di `_default_workers()` (modul
-core.swarm.workers.* dibangun agen paralel W3-a/W3-b); test menyuntik FAKE.
+antrean → eksekusi worker (span trace + hard timeout) → verdict pipeline
+(kritik/debat/arbitrase/resolusi via `DebateRunner` di core/swarm/debate.py,
+diekstrak W5-d). SEMUA transisi state lewat `DagRepo.transition` (legal
+menurut LEGAL_TRANSITIONS); kejadian penting → EventsRepo. Worker asli
+di-import LAZY di `_default_workers()` (modul core.swarm.workers.* dibangun
+agen paralel W3-a/W3-b); test menyuntik FAKE.
 """
 
 from __future__ import annotations
@@ -14,29 +15,22 @@ import asyncio
 import importlib
 import inspect
 import logging
-import re
 from typing import Any
-
-from pydantic import BaseModel
 
 from core.config_loader import Settings
 from core.contracts import (
     NODE_TYPE_TO_LANE,
     NODE_TYPE_TO_RUNNER,
-    ArtifactRef,
-    BlackboardDelta,
     ContextPack,
-    Decision,
     IllegalTransition,
     Lane,
     MissionStatus,
     NodeState,
     NodeType,
-    Runner,
     TaskAssign,
     TaskResult,
 )
-from core.ids import new_id, now_iso
+from core.ids import now_iso
 from core.memory import EpisodicMemory
 from core.nimmesh import NimEngine
 from core.observability.metrics_hourly import MetricsHourly
@@ -50,6 +44,7 @@ from core.state.db import Database
 from core.state.events_repo import EventsRepo
 from core.state.queue_repo import QueueRepo
 from core.structured_output import StructuredOutput
+from core.swarm.debate import GENERIC_ERROR_CODE, DebateRunner
 from core.swarm.divisions import DivisionHead
 from core.swarm.scheduler import Scheduler
 from core.swarm.sentinel import Sentinel
@@ -60,8 +55,6 @@ logger = logging.getLogger("mais.pool")
 WORKER_TIMEOUT_MARGIN_S = 120  # margin wait_for di atas hard timeout lokal terpanjang
 PAUSE_POLL_INTERVAL_S = 0.05  # polling RESUME saat steering pause (spec W3-c)
 PAUSE_POLL_MAX_ITERS = 50  # maks iterasi polling sebelum abort status "paused"
-GENERIC_ERROR_CODE = "E-SW-00"  # kode bila output worker tanpa kode E-XXX
-RE_ERROR_CODE = re.compile(r"^E-[A-Z]+-\d+")  # kode error E-XXX di awal output
 
 # Tipe node media (lane worker_media); state node yang masih bisa maju
 # (passed/dead_letter/blocked dianggap tidak bisa maju lagi di misi ini).
@@ -70,13 +63,6 @@ _MEDIA_TYPES = frozenset({NodeType.ASSET_2D, NodeType.ASSET_3D,
 _PROGRESSABLE_STATES = frozenset({NodeState.PENDING.value, NodeState.READY.value,
                                   NodeState.RUNNING.value, NodeState.VERIFYING.value,
                                   NodeState.FAILED.value})
-
-
-class Arbitration(BaseModel):
-    """Keputusan arbiter murah setelah debat mencapai max_depth (E-SW-01)."""
-
-    final: Decision
-    note: str
 
 
 def _worker_class(module_path: str, kind: str) -> type[BaseWorker]:
@@ -134,8 +120,14 @@ class SwarmPool:
         self.milestone = milestone or MilestoneReviewer(settings, self.structured)
         # dict kosong tetap dipakai apa adanya (harus `is not None`, bukan `or`).
         self.workers = workers if workers is not None else self._default_workers()
-        self.critics = critics if critics is not None else self._default_critics()
         self.blackboard = BlackboardKeeper(db, events)
+        # Pipeline verdict (kritik/debat/arbitrase/resolusi) — core/swarm/debate.py.
+        self.debate = DebateRunner(
+            settings, db, self.dag, events, self.structured, self.ctx,
+            self.episodic, self.metrics, self.divisions, self.blackboard,
+            critics if critics is not None else self._default_critics(),
+            self.healing, enqueue=self._enqueue_node,
+        )
 
     def _default_workers(self) -> dict[str, Any]:
         """Instans worker asli per kind (LAZY import core.swarm.workers.*)."""
@@ -239,17 +231,17 @@ class SwarmPool:
             if result.ok:
                 verdict_ok = not self.divisions.needs_critic(node_type)
                 if not verdict_ok:
-                    verdict_ok = await self._critique(node, mission, result)
+                    verdict_ok = await self.debate.critique(node, mission, result)
                 if verdict_ok:
-                    await self._after_pass(node, mission, result, mission_task)
+                    await self.debate.after_pass(node, mission, result, mission_task)
                 else:
-                    await self._debate_or_arbitrate(node, mission, result, mission_task)
+                    await self.debate.debate_or_arbitrate(node, mission, result, mission_task)
             else:
                 await asyncio.to_thread(
                     self.dag.transition, node_id, NodeState.FAILED,
                     result_summary=(result.output or "")[:500],
                 )
-                await self._heal_failure(node, result)
+                await self.debate.heal_failure(node, result)
             # (9) tiap 10 langkah: re-evaluasi sentinel + milestone review.
             if steps % 10 == 0:
                 await self.sentinel.evaluate()
@@ -339,154 +331,6 @@ class SwarmPool:
             error_message=None if result.ok else (result.output or "")[:500],
         )
         return result
-
-    async def _critique(self, node: dict[str, Any], mission: dict[str, Any],
-                        result: TaskResult) -> bool:
-        """Jalankan critic atas hasil worker; return True bila verdict lolos."""
-        node_id = str(node["id"])
-        ckind, cagent = self.divisions.critic_for(NodeType(str(node["node_type"])))
-        critic = self.critics.get(ckind)
-        if critic is None:
-            # Wiring bug: fail-open agar misi tetap jalan, tapi event error terekam.
-            await self.events.alog(
-                "worker_missing", "error",
-                {"node_id": node_id, "kind": ckind, "role": "critic", "agent": cagent},
-            )
-            return True
-        ctask = TaskAssign(
-            node_id=node_id, node_type=NodeType.QA, title=f"kritik: {node['title']}",
-            acceptance_criteria=[str(a) for a in (node.get("acceptance_criteria") or [])],
-            context_pack=ContextPack(
-                mission_summary=str(mission.get("raw_input") or "")[:500],
-                node_brief=(f"Hasil worker:\n{(result.output or '')[:1200]}\n"
-                            f"Artifacts: {[a.path for a in result.artifacts]}"),
-                file_refs=[],
-            ),
-            skill_refs=[], runner=Runner.NETWORK, attempt=1,
-        )
-        try:
-            verdict = await critic.run_task(ctask)
-        except Exception as exc:  # noqa: BLE001 — critic crash = verdict gagal
-            await self.events.alog(
-                "critic_error", "warn", {"node_id": node_id, "error": str(exc)[:200]}
-            )
-            return False
-        return bool(verdict is not None and verdict.ok)
-
-    async def _debate_or_arbitrate(self, node: dict[str, Any], mission: dict[str, Any],
-                                   result: TaskResult, mission_task: TaskAssign) -> None:
-        """Verdict critic gagal: ronde rework (debate) atau arbitrase murah."""
-        node_id = str(node["id"])
-        node_type = NodeType(str(node["node_type"]))
-        depth = int(node.get("debate_depth") or 0)
-        if depth < int(self.settings.swarm.debate.max_depth):
-            # Ronde rework: verifying→failed→ready(attempt+1) + debate_depth+1.
-            await asyncio.to_thread(self.dag.transition, node_id, NodeState.FAILED)
-            await asyncio.to_thread(
-                self.dag.transition, node_id, NodeState.READY, bump_attempt=True
-            )
-            fresh = await asyncio.to_thread(self.dag.get_node, node_id)
-            await self.blackboard.apply(BlackboardDelta(
-                node_id=node_id, version=int(fresh["version"]),
-                fields={"debate_depth": depth + 1},
-            ))
-            await self._enqueue_node(node_id, node_type)
-            await self.events.alog(
-                "debate_round", "warn",
-                {"node_id": node_id, "depth": depth + 1, "mission_id": mission["id"]},
-            )
-            return
-        # Debat habis (E-SW-01): arbitrase LLM murah chain router, lane control.
-        if await self._arbitrate(node, mission, result):
-            await self._after_pass(node, mission, result, mission_task)
-        else:
-            await asyncio.to_thread(
-                self.dag.transition, node_id, NodeState.FAILED,
-                result_summary=(result.output or "")[:500],
-            )
-            await self._heal_failure(node, result, reason="E-SW-02-verdict-final")
-
-    async def _arbitrate(self, node: dict[str, Any], mission: dict[str, Any],
-                         result: TaskResult) -> bool:
-        """Arbitrase JSON terstruktur {final: Decision, note}; True bila pass."""
-        node_id = str(node["id"])
-        prompt = (
-            f"MISI: {str(mission.get('raw_input') or '')[:300]}\n"
-            f"NODE: {node['title']} (tipe {node['node_type']},"
-            f" debate_depth={int(node.get('debate_depth') or 0)})\n"
-            f"ACCEPTANCE: {node.get('acceptance_criteria') or []}\n"
-            f"HASIL WORKER: {(result.output or '')[:800]}\n"
-            "Critic menolak hasil ini setelah ronde debat habis. Sebagai arbiter,"
-            " putuskan final: pass (hasil layak dipakai) atau fail.\n"
-        )
-        try:
-            # Catatan: task_id TIDAK dikirim ke engine — kolom llm_calls.task_id
-            # punya FK ke task_queue(id) yang transien (baris sudah terpop).
-            structured = await self.structured.generate(
-                Arbitration, [{"role": "user", "content": prompt}],
-                chain=list(self.settings.models.router), lane=Lane.CONTROL.value,
-                mission_id=str(mission["id"]),
-            )
-        except Exception as exc:  # noqa: BLE001 — arbiter gagal → jalur healing
-            await self.events.alog(
-                "debate_arbitrated", "error", {"node_id": node_id, "error": str(exc)[:200]}
-            )
-            return False
-        final = structured.value.final
-        await self.events.alog(
-            "debate_arbitrated", "info",
-            {"node_id": node_id, "final": final.value, "note": structured.value.note[:200]},
-        )
-        return final == Decision.PASS
-
-    async def _after_pass(self, node: dict[str, Any], mission: dict[str, Any],
-                          result: TaskResult, mission_task: TaskAssign) -> None:
-        """Verifying→passed + catat artefak/episodik/metrik/skill-helpful."""
-        node_id = str(node["id"])
-        mission_id = str(mission["id"])
-        await asyncio.to_thread(
-            self.dag.transition, node_id, NodeState.PASSED,
-            result_summary=(result.output or "")[:500],
-        )
-        await self._record_artifacts(node_id, mission_id, result.artifacts)
-        try:
-            await self.episodic.write(
-                kind="episodic", title=str(node["title"]),
-                content=(result.output or "")[:500],
-                mission_id=mission_id, task_id=node_id, success=90,
-            )
-        except Exception as exc:  # noqa: BLE001 — memori bantu, jangan gagalkan misi
-            logger.warning("episodic.write gagal untuk node %s: %s", node_id, exc)
-        await asyncio.to_thread(self.metrics.record, tasks_done=1)
-        for name in mission_task.skill_refs or []:
-            try:
-                await asyncio.to_thread(self.ctx.registry.record_usage, name, node_id, True)
-            except Exception as exc:  # noqa: BLE001 — skill tracking opsional
-                logger.warning("record_usage skill %s gagal: %s", name, exc)
-
-    async def _record_artifacts(self, task_id: str, mission_id: str,
-                                artifacts: list[ArtifactRef]) -> None:
-        """Rekam artefak worker (idempoten: INSERT OR REPLACE per task_id+kind)."""
-        for art in artifacts:
-            await self.db.aexecute(
-                "INSERT OR REPLACE INTO artifacts"
-                "(id, task_id, mission_id, kind, path, sha256, bytes_size,"
-                " validation, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                (new_id("art"), task_id, mission_id, art.kind.value, art.path,
-                 art.sha256, art.bytes_size, None, now_iso()),
-            )
-
-    async def _heal_failure(self, node: dict[str, Any], result: TaskResult,
-                            *, reason: str | None = None) -> Any:
-        """Self-healing node 'failed': kode E-XXX dari output → requeue/DLQ."""
-        if reason is not None:
-            error_code = reason
-        else:
-            match = RE_ERROR_CODE.match(result.output or "")
-            error_code = match.group(0) if match else GENERIC_ERROR_CODE
-        return await self.healing.handle_failure(
-            node, error_code, attempt=int(node.get("attempt") or 0) + 1
-        )
 
     async def _to_dead_letter(self, node_id: str, summary: str) -> None:
         """Jalur LEGAL menuju dead_letter: ready→running→verifying→failed→DLQ."""
