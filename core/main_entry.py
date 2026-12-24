@@ -150,9 +150,13 @@ async def cmd_plan(rt: Runtime, raw_goal: str) -> PlanOutcome:
     input terdeteksi prompt injection ditolak (exit 2); (b) backpressure
     E-OBS-03 — antrean total di atas ``queue_reject_at`` menolak misi baru.
     """
-    from core.guardrails import GuardPipeline
+    from core.guardrails import GuardPipeline, NemoGuardClient
 
-    guard = GuardPipeline(rt.settings, rt.db)
+    guard = GuardPipeline(
+        rt.settings,
+        rt.db,
+        nemoguard=NemoGuardClient(rt.settings, rt.engine),  # SSOT: default OFF
+    )
     decision = await guard.check_input(
         raw_goal, mission_id="planning", agent_id="orchestrator", source="cli"
     )

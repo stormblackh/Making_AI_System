@@ -6,6 +6,9 @@ Alur ``check_input`` (E-OBS-01):
      ``max_triggers_per_window`` kali dalam ``window_s`` ditolak LANGSUNG
      sampai ``cooldown_s`` berlalu (EDGE_CASES §8.1 #3).
   3. PromptInjectionDetector — blokir input injeksi (event severity=security).
+  3b. NemoGuardClient (opsional, SSOT ``guardrails.nemoguard.enabled``) — skor
+      model NIM digabung PROBABILISTIK-OR dengan skor heuristik terhadap ambang
+      ``score_block``; model gagal/offline -> heuristik tetap memutuskan.
   4. TopicController (flag saja, severity=warn) terhadap konteks misi.
 
 Alur ``check_output`` (E-OBS-02): didelegasikan ke ``OutputGuard``
@@ -29,10 +32,12 @@ from pydantic import BaseModel, Field
 
 from core.config_loader import Settings
 from core.guardrails.content_safety import ContentSafetyScanner
+from core.guardrails.nemoguard import NemoGuardClient
 from core.guardrails.output_guard import OutputGuard, OutputGuardResult
 from core.guardrails.prompt_injection_detector import (
     GuardVerdict,
     PromptInjectionDetector,
+    combine_or,
     hash16,
 )
 from core.guardrails.topic_control import TopicController
@@ -58,6 +63,7 @@ class GuardPipeline:
         settings: Settings,
         db: Database,
         clock: Callable[[], float] | None = None,
+        nemoguard: NemoGuardClient | None = None,
     ) -> None:
         self._cfg = settings.guardrails
         self.repo = GuardrailRepo(db)
@@ -68,6 +74,8 @@ class GuardPipeline:
         self.topic = TopicController(settings)
         self.output_guard = OutputGuard(settings, self.repo, self.events, clock=clock)
         self._clock = clock or time.monotonic
+        # Skor model NIM (opsional); None -> perilaku heuristik murni (default).
+        self._nemoguard = nemoguard
         # State rate-limit in-memory: source -> daftar timestamp trigger blokir.
         self._triggers: dict[str, list[float]] = {}
         self._banned_sources: dict[str, float] = {}
@@ -109,14 +117,28 @@ class GuardPipeline:
         verdicts: list[GuardVerdict] = []
         input_hash = hash16(text)
 
-        # (1) Prompt injection — blokir.
+        # (1) Prompt injection — blokir (heuristik + opsional skor model NemoGuard).
         if self._cfg.prompt_injection.enabled:
             verdict = await self.injection.scan(text)
             verdicts.append(verdict)
-            if verdict.blocked:
+            model_verdict: GuardVerdict | None = (
+                await self._nemoguard.scan(text) if self._nemoguard is not None else None
+            )
+            if model_verdict is not None:
+                verdicts.append(model_verdict)
+            combined, blocked = self._merge_injection(verdict, model_verdict)
+            if blocked:
                 banned_now = self._register_trigger(source, now)
                 await self._record_input_block(
-                    text, input_hash, source, mission_id, agent_id, verdict, banned_now
+                    text,
+                    input_hash,
+                    source,
+                    mission_id,
+                    agent_id,
+                    verdict,
+                    banned_now,
+                    model_verdict=model_verdict,
+                    combined=combined,
                 )
                 return InputDecision(
                     allowed=False,
@@ -165,6 +187,22 @@ class GuardPipeline:
 
     # -------------------------------------------------------------- internal
 
+    def _merge_injection(
+        self, heuristik: GuardVerdict, model: GuardVerdict | None
+    ) -> tuple[float, bool]:
+        """Gabung skor heuristik + model NemoGuard -> (skor gabungan, blocked).
+
+        Probabilistik-OR ``combine_or`` (konsisten detektor heuristik) terhadap
+        ambang SSOT ``score_block`` — model bisa MENDORONG blokir, tidak pernah
+        MEMBATALKAN blokir heuristik. ``model=None`` (off/error) -> heuristik
+        murni: keputusan identik pra-integrasi.
+        """
+        if model is None or model.score <= 0.0:
+            return heuristik.score, heuristik.blocked
+        combined = combine_or({"heuristik": heuristik.score, "model": model.score})
+        blocked = heuristik.blocked or combined >= self._cfg.prompt_injection.score_block
+        return combined, blocked
+
     def _register_trigger(self, source: str, now: float) -> bool:
         """Catat satu trigger blokir; kembalikan True bila source kena ban."""
         rl = self._cfg.rate_limit
@@ -206,21 +244,29 @@ class GuardPipeline:
         agent_id: str,
         verdict: GuardVerdict,
         banned_now: bool,
+        *,
+        model_verdict: GuardVerdict | None = None,
+        combined: float | None = None,
     ) -> None:
         """Catat blokir input injeksi: guardrail_events + event security."""
+        score = combined if combined is not None else verdict.score
+        details: dict[str, Any] = {
+            "source": source,
+            "category": verdict.category,
+            "reasons": verdict.reasons,
+            "rate_banned": banned_now,
+        }
+        if model_verdict is not None:
+            details["model_score"] = model_verdict.score
+            details["model_reasons"] = model_verdict.reasons[:2]
         await self.repo.arecord(
             "prompt_injection",
             "blocked_and_rate_banned" if banned_now else "blocked",
-            verdict.score,
+            score,
             input_hash=input_hash,
             agent_id=agent_id,
             mission_id=mission_id,
-            details={
-                "source": source,
-                "category": verdict.category,
-                "reasons": verdict.reasons,
-                "rate_banned": banned_now,
-            },
+            details=details,
         )
         await self.events.alog(
             "guardrail_block",
@@ -229,11 +275,12 @@ class GuardPipeline:
                 "guardrail_type": "prompt_injection",
                 "source": source,
                 "input_hash": input_hash,
-                "confidence": verdict.score,
+                "confidence": score,
                 "reasons": verdict.reasons[:4],
                 "rate_banned": banned_now,
                 "mission_id": mission_id,
                 "agent_id": agent_id,
+                **({"model_score": model_verdict.score} if model_verdict else {}),
             },
         )
 

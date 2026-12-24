@@ -325,6 +325,12 @@ guardrails:                         # Fase 8 — E-OBS-01/02 (lihat core/guardra
     max_triggers_per_window: 3
     window_s: 600
     cooldown_s: 900
+  nemoguard:                        # skor model NIM — kategori tambahan E-OBS-01
+    enabled: false                  # OFF default; gagal model -> heuristik jalan
+    model_id: "nvidia/nemoguard-jailbreak-detect-v1"   # verifikasi slug via probe
+    fallback_models: []
+    max_tokens: 512
+    temperature: 0.0
 
 observability:                      # Fase 8 — observability eksternal (default off; aktifkan saat stack deploy/ jalan)
   prometheus:

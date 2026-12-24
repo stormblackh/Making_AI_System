@@ -389,6 +389,22 @@ class GuardrailRateLimitCfg(BaseModel):
     cooldown_s: int = 900
 
 
+class NemoGuardCfg(BaseModel):
+    """Skor model NIM (pola NemoGuard JailbreakDetect) — kategori tambahan E-OBS-01.
+
+    Default OFF: heuristik offline tetap memutuskan sendiri. Saat aktif, skor
+    model digabung PROBABILISTIK-OR dengan skor heuristik di GuardPipeline.
+    Gagal panggilan model (tanpa key / offline / timeout / JSON rusak) TIDAK
+    PERNAH mengubah keputusan — heuristik tetap berjalan sebagaimana adanya.
+    """
+
+    enabled: bool = False
+    model_id: str = "nvidia/nemoguard-jailbreak-detect-v1"
+    fallback_models: list[str] = Field(default_factory=list)
+    max_tokens: int = 512
+    temperature: float = 0.0
+
+
 class GuardrailsCfg(BaseModel):
     enabled: bool = True
     prompt_injection: PromptInjectionCfg = Field(default_factory=PromptInjectionCfg)
@@ -396,6 +412,7 @@ class GuardrailsCfg(BaseModel):
     topic_control: TopicControlCfg = Field(default_factory=TopicControlCfg)
     output_guard: OutputGuardCfg = Field(default_factory=OutputGuardCfg)
     rate_limit: GuardrailRateLimitCfg = Field(default_factory=GuardrailRateLimitCfg)
+    nemoguard: NemoGuardCfg = Field(default_factory=NemoGuardCfg)
 
 
 class PrometheusCfg(BaseModel):
