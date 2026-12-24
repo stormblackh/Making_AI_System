@@ -2,7 +2,7 @@
 
 Sistem AI Multi-Agent Swarm otonom yang berjalan **lokal di satu laptop**, memproduksi tiga kelas output — **kode**, **riset**, dan **aset game (2D / 3D / video / audio)** — berbasis NVIDIA NIM (LLM/VLM/embedding), Pollinations.ai (2D image FLUX), edge-tts (TTS neural lokal), Blender headless (Geometry Nodes + PBR), dan FFmpeg.
 
-**Status: Fase 0–6 + inti Fase 8 (guardrails, observability eksternal, bulkhead/backpressure, maintenance berkala) TERIMPLEMENTASI dan teruji — 466 unit/contract/chaos test hijau (100% offline), ruff + mypy bersih (0 error, 116 file source), 116 file source (~19.800 baris) + 66 file test (~13.700 baris), CI GitHub Actions aktif (ruff → mypy → pytest).** Misi kode end-to-end terbukti: plan → DAG → worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed** — kini dengan proteksi penuh jalur produksi (guard input/output, admission backpressure, bulkhead per lane). Sisa pekerjaan (validasi API nyata, soak 12-jam, NemoGuard model nyata) dirinci di [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+**Status: Fase 0–6 + inti Fase 8 (guardrails, observability eksternal, bulkhead/backpressure, maintenance berkala) TERIMPLEMENTASI dan teruji — 478 unit/contract/chaos test hijau (100% offline), ruff + mypy bersih (0 error, 117 file source), 117 file source (~19.980 baris) + 67 file test (~14.000 baris), CI GitHub Actions aktif (ruff → mypy → pytest).** Misi kode end-to-end terbukti: plan → DAG → worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed** — kini dengan proteksi penuh jalur produksi (guard input/output, admission backpressure, bulkhead per lane). Sisa pekerjaan (validasi API nyata, soak 12-jam, verifikasi NemoGuard dengan model nyata) dirinci di [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ---
 
@@ -127,13 +127,13 @@ skills/                    # 7 seed SKILL.md + index.yaml + _auto/ (auto-authori
 deploy/                    # docker-compose prometheus+grafana+jaeger + provisioning
 tools/                     # preflight.sh, probe_endpoints.py, chaos.py, bench.py
 scripts/                   # watchdog_main.py, reset_state.py, setup_env.sh
-tests/                     # 66 file: unit/ + chaos/ — 466 test, semua offline
+tests/                     # 67 file: unit/ + chaos/ — 478 test, semua offline
 ```
 
 ## Testing
 
 ```bash
-python -m pytest tests/ -q        # 466 passed (unit + chaos, TANPA jaringan)
+python -m pytest tests/ -q        # 478 passed (unit + chaos, TANPA jaringan)
 ruff check .                      # 0 error
 python -m mypy core/ tools/ mcp/ ui/ scripts/ assets/   # 0 error
 python -m tools.chaos 429-storm   # skenario chaos manual
@@ -168,7 +168,7 @@ Dashboard Grafana "MAIS" (8 panel: RPM/latency/error per model, queue per lane, 
 11. **Preflight**: disk < 20 GB / RAM < 8 GB = WARN (tidak fatal) supaya dev di sandbox kecil tetap lolos; promosikan ke fatal di laptop target.
 12. **`llm_calls.task_id` tidak pernah diisi worker** (baris antrean transien; FK) — hanya `mission_id`; task_id dipakai untuk idempotensi `retries`/`artifacts`.
 13. **~~`core/swarm/pool.py` 549 baris~~ TERPECAHKAN di W5**: kini 378 baris — debate diekstrak ke `core/swarm/debate.py`, pabrik worker/critic ke `core/swarm/divisions.py`, `build_task` ke `core/swarm/worker_base.py`, adapter maintenance ke `core/swarm/maintenance.py`.
-14. **Guardrails memakai detektor heuristik offline** (bukan model NemoGuard nyata): akurasi korpus internal 110 sampel = 100% / FP 0 — upgrade ke model NIM (mis. `nvidia/nemotron-safety` / JailbreakDetect) bisa ditambah sebagai kategori skor tambahan saat API key aktif; kontrak `GuardVerdict` sudah siap.
+14. **Guardrails memakai detektor heuristik offline** (akurasi korpus internal 110 sampel = 100% / FP 0) + **integrasi model NIM opsional** (w5.2, pola NemoGuard JailbreakDetect): `core/guardrails/nemoguard.py` menggabungkan skor model probabilistik-OR dengan skor heuristik di `GuardPipeline.check_input` (SSOT `guardrails.nemoguard`, default OFF; model gagal/offline → heuristik tetap memutuskan, keputusan tidak pernah bergantung pada ketersediaan model). Verifikasi dengan model nyata menunggu API key; slug default `nvidia/nemoguard-jailbreak-detect-v1` dikonfirmasi via `python -m tools.probe_endpoints`.
 
 ## Lisensi
 

@@ -3,6 +3,57 @@
 Format: satu seksi per gelombang implementasi; angka test = hasil `pytest`
 nyata pada akhir gelombang (kalibrasi ulang selalu via pytest, bukan klaim).
 
+## w5.2 — NemoGuard offline + instrumentasi diagnosik CI (Des 2026)
+
+**478 test hijau (+12 baru); ruff bersih; `mypy` 0 error di 117 file sumber
+(`core/ tools/ mcp/ ui/ scripts/ assets/`); 117 file source (~19.980 baris)
++ 67 file test (~14.000 baris).**
+
+### Diagnosa CI (run `ci` pertama, `04d7d41` — step "Pytest (offline)" merah kedua matrix)
+- **Semua percobaan reproduksi lokal GAGAL menemukan akarnya** (tetap hijau):
+  venv segar + versi dependensi persis CI, TZ=UTC + LC_ALL=C.UTF-8, simulasi
+  boot-awal `time.monotonic`, CPU starvation 3x, audit urutan direktori —
+  ditambah w5.2: **simulasi env runner GitHub Actions lengkap** (`CI=true`,
+  `GITHUB_ACTIONS=true`, `RUNNER_*`, `GITHUB_*`, HOME berbeda, `env -i`) pada
+  venv dependensi persis CI + editable install → 478/478 hijau; audit SQL
+  (vanilla, tak sensitif versi SQLite), psutil (API stabil), tanpa ketergantungan
+  `.git`/hardware. Run total hanya 65 dtk vs suite ~31 dtk → indikasi pytest di
+  CI gagal cepat (kemungkinan error massal level koleksi/fixture), tapi raw log
+  butuh akses admin — tidak terbaca dari API publik.
+- **Instrumentasi (aksi nyata)**: `pytest-github-actions-annotate-failures>=0.2`
+  masuk extras `dev` — aktif HANYA di runner (`GITHUB_ACTIONS=true`, inert
+  lokal), setiap test gagal di CI muncul sebagai anotasi check-run yang bisa
+  dibaca via API publik `check-runs/<id>/annotations` tanpa raw log.
+- **Minta bantuan user**: paste 50–100 baris TERAKHIR log step "Pytest
+  (offline)" yang gagal (menu ⚙ → raw logs) ATAU push bundle ini saja — run
+  berikutnya otomatis memunculkan nama test gagal sebagai anotasi.
+
+### NemoGuard — integrasi skor model NIM (E-OBS-01, IMPLEMENTATION_STATUS §3 #3)
+- `core/guardrails/nemoguard.py` (117 file source): klien skor model pola
+  JailbreakDetect via `NimEngine` + `StructuredOutput` (skema-in-prompt
+  `NemoGuardScore {score 0..1, reasons[]}` + repair-pass E-API-03) — kontrak:
+  config off (default) / teks kosong / tanpa key / model error / JSON rusak →
+  `scan()` None, heuristik TETAP memutuskan sendiri (offline-safe total).
+- `GuardPipeline.check_input` langkah 3b: skor model digabung PROBABILISTIK-OR
+  (`combine_or`) dengan skor heuristik terhadap ambang SSOT `score_block` —
+  model bisa MENDORONG blokir, tidak pernah MEMBATALKAN blokir heuristik;
+  event/repo mencatat `model_score` (teks mentah tetap TIDAK disimpan — hash16).
+- Wiring produksi: `cmd_plan` menyuntik `NemoGuardClient(rt.settings, rt.engine)`
+  (LAZY — klien tidak membangun engine sendiri); SSOT `guardrails.nemoguard`
+  (default OFF, slug `nvidia/nemoguard-jailbreak-detect-v1` + fallback_models +
+  max_tokens + temperature).
+- 12 test offline baru (`tests/unit/test_nemoguard.py`, total 67 file test):
+  off-tanpa-panggilan, skor valid/benign, error-500 → None, JSON rusak
+  menguras repair-pass (retries tercatat), teks kosong, SSOT default dari YAML,
+  pipeline merge mendorong blokir / lolos / heuristik tetap memutuskan saat
+  model down / tanpa klien identik pra-integrasi / model tidak membatalkan
+  blokir heuristik; privasi (teks mentah tidak pernah masuk event/repo).
+
+### Kalibrasi dokumen
+- README, IMPLEMENTATION_STATUS, CHANGELOG dihitung ulang via pytest/git nyata:
+  478 test / 117 source / 67 test file; §3 #3 dipindah ke "verifikasi model
+  nyata menunggu API key"; keputusan desain NemoGuard dicatat di §4.
+
 ## w5.1 — Hardening kualitas: mypy penuh + perbaikan flake E-API-01 (Des 2026)
 
 **466 test hijau (+1 regresi baru); ruff bersih; `mypy` 0 error di 116 file

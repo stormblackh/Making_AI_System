@@ -3,7 +3,7 @@
 Dokumen ini ditulis untuk **AI/kontributor lanjutan** yang menuntaskan sisa fase.
 Baca dulu: [docs/CONVENTIONS.md](docs/CONVENTIONS.md) (standar wajib), lalu dokumen ini.
 
-**Baseline aktual (terverifikasi ulang per gelombang w5.1, bukan klaim): 116 file source (~19.800 baris) + 66 file test (~13.700 baris); `python -m pytest tests/ -q` → 466 passed, 0 failed (100% offline); `ruff check .` bersih; `python -m mypy core/ tools/ mcp/ ui/ scripts/ assets/` → 0 error di 116 file; CI GitHub Actions aktif (`.github/workflows/ci.yml`, Python 3.11+3.12, ruff+mypy+pytest).** Riwayat git: `feat(w5-fondasi)` → `feat(w5)` (6 paket paralel a–f) → `feat(w5-wiring)` → `docs(w5)` → `fix(w5.1)`. Angka SELALU dihitung ulang via pytest/git — jangan percaya angka dokumen sebelumnya.
+**Baseline aktual (terverifikasi ulang per gelombang w5.2, bukan klaim): 117 file source (~19.980 baris) + 67 file test (~14.000 baris); `python -m pytest tests/ -q` → 478 passed, 0 failed (100% offline); `ruff check .` bersih; `python -m mypy core/ tools/ mcp/ ui/ scripts/ assets/` → 0 error di 117 file; CI GitHub Actions aktif (`.github/workflows/ci.yml`, Python 3.11+3.12, ruff+mypy+pytest; run pertama di 04d7d41 merah di step pytest — diagnosa via anotasi plugin, lihat CHANGELOG w5.2).** Riwayat git: `feat(w5-fondasi)` → `feat(w5)` (6 paket paralel a–f) → `feat(w5-wiring)` → `docs(w5)` → `fix(w5.1)` → `feat(w5.2)`. Angka SELALU dihitung ulang via pytest/git — jangan percaya angka dokumen sebelumnya.
 
 ## 1. Peta Status per Fase ROADMAP
 
@@ -23,6 +23,7 @@ Baca dulu: [docs/CONVENTIONS.md](docs/CONVENTIONS.md) (standar wajib), lalu doku
 
 **SUDAH (w5):**
 - `core/guardrails/` — prompt-injection (heuristik offline, 5 kategori EN/ID + deobfuscasi zero-width/homoglyph/leet; skor probabilistik-OR), content-safety (destruktif/injeksi/ekfiltrasi + mitigasi konteks edukasi), topic-control drift, output-guard (blokir → retry fallback → ban model `ban_cooldown_s`), rate-limit source (window geser + ban). Event `guardrail_block`/`guardrail_flag` + repo `guardrail_events` (hash16, tanpa teks mentah).
+- **NemoGuard model NIM opsional (w5.2)**: `core/guardrails/nemoguard.py` — skor model (pola JailbreakDetect) via `NimEngine`+`StructuredOutput`, digabung probabilistik-OR dengan heuristik di `GuardPipeline.check_input` terhadap ambang SSOT `score_block`; default OFF, model gagal → heuristik tetap memutuskan (offline-safe total, 12 test); verifikasi model nyata menunggu API key.
 - Wiring produksi: `cmd_plan` → `GuardPipeline.check_input` (E-OBS-01, exit 2 bila blokir + tolak misi baru saat antrean ≥ `queue_reject_at`); pool → output guard sebelum verdict (hasil blokir masuk jalur healing retry/DLQ); `LaneGuards` fasad (`core/swarm/guards.py`).
 - `core/observability/prometheus_client.py` — server `/metrics` stdlib (text v0.0.4), 34 famili `mais_*` (RPM/p50/p99/error per model dari `llm_calls`, queue per lane, RAM/disk/CPU/fd proses, breaker/key/ladder, guardrail 24 jam, cache/mission) + passthrough `observability_metrics`.
 - `core/observability/opentelemetry_tracer.py` — OTLP/HTTP JSON ke Jaeger (cursor `state/otel_cursor.json`, batch, gagal → span tetap pending).
@@ -34,7 +35,7 @@ Baca dulu: [docs/CONVENTIONS.md](docs/CONVENTIONS.md) (standar wajib), lalu doku
 - `reswatch.check_fds()` (E-END-03, anti-spam, baseline+growth) + `vectors.stats()/check_bloat()/defrag()` (WAL checkpoint + VACUUM).
 
 **BELUM (Fase 8):**
-- Integrasi model NemoGuard **nyata** (JailbreakDetect / Nemotron Safety) sebagai kategori skor tambahan saat API key aktif — kontrak `GuardVerdict` & `patterns_file` siap; heuristik saat ini 100% pada korpus internal 110 sampel.
+- Verifikasi NemoGuard **dengan model nyata** saat API key aktif (slug `nvidia/nemoguard-jailbreak-detect-v1` menunggu konfirmasi probe — jalur kode + 12 test offline hijau di w5.2; heuristik tetap 100% pada korpus internal 110 sampel).
 - Verifikasi `docker compose up -d` + scrape nyata di mesin dengan Docker (YAML tervalidasi parser; sandbox tanpa Docker).
 - Soak 12 jam **dengan observability aktif** (kriteria: performa tidak turun >10%) — gabung dengan Fase 7.
 
@@ -55,11 +56,11 @@ python -m core.main_entry status && python -m core.main_entry report
 
 1. **Validasi API nyata (Fase 7 acceptance)**: isi `config/keys.env` → `python -m tools.probe_endpoints` (koreksi slug bila perlu; `nemotron-3-ultra-550b-a55b` belum terverifikasi katalog, fallback `kimi-k3.1-pro` terkonfirmasi) → jalankan 3 misi referensi ROADMAP §Fase 7 → simpan laporan `logs/report/`.
 2. **Soak 12 jam nyata dengan observability aktif**: `deploy/docker compose up -d` + flag `observability.*.enabled: true` → soak; kriteria RAM ±10%, fd stabil, WAL < 200 MB, performa tidak turun >10%.
-3. **NemoGuard model nyata** (opsional, lihat §1 detail).
+3. **NemoGuard verifikasi model nyata** (opsional, lihat §1 detail — jalur offline selesai w5.2).
 4. **Jalur Blender asli**: jalur trimesh fallback teruji CI; jalur `--background --factory-startup --python` menunggu mesin dengan blender (chaos E-LOC-02 memakai stub executable).
 5. **LICENSE** — menunggu keputusan pemilik repo (semua deviasi lain tercatat di README §Deviasi).
 
-> Butir lama yang SUDAH selesai di w5: chaos tambahan E-END-03/E-MEM-01/E-LOC-02 ✅, observability eksternal ✅, guardrails ✅, dispatch librarian/skill_author ✅, refactor pool ✅, docker-compose ✅. Selesai di w5.1: `mypy` penuh + perbaikan flake E-API-01 ✅. Push GitHub: gelombang w5+w5.1 dikirim ke `origin/main` via API (komit SHA lokal vs API berbeda — sinkronkan mesin lokal dengan `git fetch && git reset origin/main` bila tanpa komit lokal lain).
+> Butir lama yang SUDAH selesai di w5: chaos tambahan E-END-03/E-MEM-01/E-LOC-02 ✅, observability eksternal ✅, guardrails ✅, dispatch librarian/skill_author ✅, refactor pool ✅, docker-compose ✅. Selesai di w5.1: `mypy` penuh + perbaikan flake E-API-01 ✅. Selesai di w5.2: integrasi NemoGuard offline (klien + merge skor probabilistik-OR + 12 test) ✅, plugin anotasi pytest di CI ✅. Push GitHub: gelombang w5+w5.1 dikirim ke `origin/main` via API (komit SHA lokal vs API berbeda — sinkronkan mesin lokal dengan `git fetch && git reset origin/main` bila tanpa komit lokal lain).
 
 ## 4. Keputusan Penting selama Implementasi (konteks untuk AI lanjutan)
 
@@ -75,6 +76,7 @@ python -m core.main_entry status && python -m core.main_entry report
 - **Fallback 3D tanpa Blender**: `local:primitive_mesh` via trimesh — jalur teruji CI; builder bpy ada tapi belum pernah dijalankan blender asli.
 - **Steering file**: `memory/session/<run>/steering.md` (`PAUSE`/`RESUME`/`STEER <teks>`); Sentinel mengonsumsi via SessionMemory.
 - **E-API-05/FK**: worker tidak pernah mengirim `task_id` ke engine — hanya `mission_id`.
+- **NemoGuard offline-safe total** (w5.2): skor model NIM digabung probabilistik-OR dengan heuristik terhadap ambang `score_block` SSOT — model hanya bisa MENDORONG blokir, tidak pernah MEMBATALKAN blokir heuristik; config off / tanpa key / error / JSON rusak → `scan()` None dan heuristik memutuskan sendiri. Klien dibangun LAZY oleh pemanggil (`cmd_plan` menyuntik `rt.engine`), tidak pernah membangun engine sendiri; slug default `nvidia/nemoguard-jailbreak-detect-v1` menunggu konfirmasi probe.
 - **Sentinel waktu = `time.monotonic()` = umur boot mesin** (w5.1): jendela anti-spam 1/menit `rate_storm` memakai sentinel `-inf`, bukan `0.0` — `0.0` menelan event pertama bila proses naik < 60 dtk setelah boot (ditemukan via flake CI E-API-01). Pelajaran umum: sentinel numerik untuk jam monotonic harus `-inf`.
 - **Duck-typing eksplisit via `Protocol`** (w5.1): adapter `_QueueAwareWatch` (graceful_degradation) memenuhi `ReswatchLike` (sentinel.py) — kontrak struktural `check() -> ResourceSnapshot`; hindari subclass paksa yang mewarisi `sample()` ber-probe.
 - **`Database.transaction/atransaction` menerima `Sequence[tuple[str, Sequence[Any]]]`** (w5.1): `list` invarian menolak `list[tuple[str, tuple[object, ...]]]` milik pemanggil; `Sequence` kovarian menyelesaikannya tanpa cast.
@@ -84,7 +86,7 @@ python -m core.main_entry status && python -m core.main_entry report
 ## 5. Cara Kerja Berkelanjutan (untuk AI lanjutan)
 
 1. Baca dokumen blueprint + CONVENTIONS + file ini.
-2. Jalankan `python -m pytest tests/ -q` — semua harus hijau (466) sebelum menulis kode baru.
+2. Jalankan `python -m pytest tests/ -q` — semua harus hijau (478) sebelum menulis kode baru.
 3. Ikuti urutan §3; setiap selesai satu butir → tambah chaos/unit test + centang tabel §1.
 4. Jangan ubah fondasi (contracts/migrations/config) tanpa migrasi bernomor & paragraf justifikasi di PR.
 5. Semua param tetap di `config/swarm_config.yaml` (SSOT) — tidak ada hardcode.
