@@ -24,7 +24,16 @@ tts = ["edge-tts>=7.0"]
 # Dashboard Streamlit.
 ui = ["streamlit>=1.40"]
 # Tooling pengembangan.
-dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "ruff>=0.8", "mypy>=1.13"]
+# pytest-github-actions-annotate-failures: aktif hanya di runner CI (GITHUB_ACTIONS=true)
+# — setiap test gagal muncul sebagai anotasi check-run yang bisa dibaca via API publik,
+#   memudahkan diagnosa kegagalan CI tanpa akses raw log (log step >batas UI).
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    "pytest-github-actions-annotate-failures>=0.2",
+    "ruff>=0.8",
+    "mypy>=1.13",
+]
 
 [project.scripts]
 mais = "core.main_entry:main"
