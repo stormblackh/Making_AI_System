@@ -118,27 +118,27 @@ async def test_probe_missing_model_deprecated(
     make_nim: Any,
 ) -> None:
     """Manifest subset: model hilang → missing + event + model_health berubah."""
-    kimi = "moonshotai/kimi-k3.1-pro"
-    manifest = [m for m in nim_needed(settings) if m != kimi]
+    # OPTIMIZED: pakai qwen4 (di tengah chain coder) bukan kimi (di akhir chain)
+    test_model = "qwen/qwen4-35b-a3b"
+    manifest = [m for m in nim_needed(settings) if m != test_model]
     engine = make_nim(models_handler(manifest))
     hc = HealthCheck(settings, db, events, engine)
 
     report = await hc.probe()
 
     assert report.ok is False
-    assert report.models_missing == [kimi]
-    assert kimi not in report.models_present
+    assert report.models_missing == [test_model]
+    assert test_model not in report.models_present
 
     evs = events.recent(kind="model_deprecated")
     assert len(evs) == 1
     assert evs[0]["severity"] == "warn"
     payload = payload_of(evs[0])
-    assert payload["model"] == kimi
-    # fallback pertama chain yang memuat kimi (role:worker → kimi di index 1,
-    # role:coder [kimi, lightning] → suksesor lightning).
-    assert payload["fallback"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
+    assert payload["model"] == test_model
+    # fallback: model setelah qwen4 di chain coder adalah kimi
+    assert payload["fallback"] == "moonshotai/kimi-k3.1-pro"
 
-    row = db.query_one("SELECT * FROM model_health WHERE model=?", (kimi,))
+    row = db.query_one("SELECT * FROM model_health WHERE model=?", (test_model,))
     assert row is not None
     assert row["present_in_manifest"] == 0
     assert row["last_probe_at"] is not None

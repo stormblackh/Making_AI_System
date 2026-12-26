@@ -183,7 +183,8 @@ def test_chain_from_agent_model_map(
     """agent terdaftar: [primary] + fallback sesuai agent_model_map."""
     worker = BaseWorker(WorkerContext(settings, db, events, fake_nim), "worker_coder_1")
     assert worker.KIND == "base"
-    assert worker.chain() == ["moonshotai/kimi-k3.1-pro", "minimaxai/minimax-m3.1-flash"]
+    # OPTIMIZED: worker_coder_1 sekarang pakai Nemotron-3.5-Super-VL-120B sebagai primary
+    assert worker.chain() == ["nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
 
 
 def test_chain_unknown_agent_falls_to_worker_chain(

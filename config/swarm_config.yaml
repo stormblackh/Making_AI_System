@@ -38,23 +38,23 @@ nim:
   limits:
     assumed_rpm_per_key_model: 38  # margin < 40 RPM free tier
     aimd:
-      increase: 0.5                # +50% saat sehat (per interval)
-      decrease_factor: 0.5        # -50% saat 429
-      floor_rpm: 6
-    burst_max_close: 2            # <=2 request <1 s per key
-    gap_jitter: [0.85, 1.3]       # gap natural antar-panggilan
-    worker_prompt_max_tokens: 16000   # E-API-08: policy context per worker
-    structured_repair_attempts: 3     # E-API-03: maks ronde repair-pass JSON
+      increase: 0.6                # OPTIMIZED AGGRESSIVE: naik lebih cepat
+      decrease_factor: 0.4        # OPTIMIZED: turun lebih cepat saat error
+      floor_rpm: 8                 # OPTIMIZED: floor lebih tinggi
+    burst_max_close: 3             # OPTIMIZED: boleh lebih banyak burst
+    gap_jitter: [0.7, 1.1]         # OPTIMIZED: jitter lebih kecil
+    worker_prompt_max_tokens: 24000   # OPTIMIZED AGGRESSIVE: konteks sangat besar
+    structured_repair_attempts: 7     # OPTIMIZED AGGRESSIVE: sangat banyak repair
   timeouts:
-    chat_connect_s: 10
-    chat_read_s: 120
-    stream_idle_s: 90             # watchdog idle-stream (E-API-02)
-    stream_max_s: 300
-    embeddings_total_s: 60
-    pollinations_image_s: 120
-    tts_s: 120                      # edge-tts: hard timeout per job sintesis
-    blender_render_s: 1800
-    ffmpeg_encode_s: 1200
+    chat_connect_s: 15
+    chat_read_s: 240              # OPTIMIZED AGGRESSIVE: sangat longgar untuk 3D complex
+    stream_idle_s: 120            # OPTIMIZED: idle lebih longgar
+    stream_max_s: 420             # OPTIMIZED: stream max lebih lama
+    embeddings_total_s: 90
+    pollinations_image_s: 180     # OPTIMIZED: image gen lebih lama
+    tts_s: 180                      # OPTIMIZED: TTS lebih lama
+    blender_render_s: 2400         # OPTIMIZED AGGRESSIVE: render 3D sangat lama
+    ffmpeg_encode_s: 1800          # OPTIMIZED: encode video lebih lama
   media_response_max_mb: 100
 
 # ============ REGISTRY MODEL (hasil riset katalog build.nvidia.com, Des 2026) ============
@@ -64,13 +64,14 @@ nim:
 # fallback coder, padahal ARCHITECTURE §9.4 mencatatnya "tidak ada di katalog NIM".
 # Diganti minimaxai/minimax-m3.1-flash (Free Endpoint, terkonfirmasi ada).
 models:
+  # OPTIMIZED AGGRESSIVE: Nemotron-3.5-Super-VL-120B untuk SEMUA role kritis (coding, critic, vision)
   orchestrator: ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3-ultra-550b-a55b"]
-  worker:       ["nvidia/nemotron-3.5-lightning-30b-a3b", "moonshotai/kimi-k3.1-pro"]
-  coder:        ["moonshotai/kimi-k3.1-pro", "nvidia/nemotron-3.5-lightning-30b-a3b"]
-  critic_code:  ["qwen/qwen4-35b-a3b", "nvidia/nemotron-3.5-lightning-30b-a3b"]
-  vision:       ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b"]
-  router:       ["nvidia/nemotron-3.5-decision-8b", "perplexity-ai/perplexity-decider-v1.3"]
-  summarizer:   ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+  worker:       ["nvidia/nemotron-3.5-lightning-30b-a3b", "qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
+  coder:        ["nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
+  critic_code:  ["nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b"]
+  vision:       ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "qwen/qwen4-35b-a3b"]
+  router:       ["nvidia/nemotron-3.5-decision-8b", "nvidia/nemotron-3.5-lightning-30b-a3b"]
+  summarizer:   ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-lightning-30b-a3b"]
   embed:        ["nvidia/embed-qa-4", "nvidia/nemotron-3.5-embed-8b", "local:hashing-embed"]
   asset_2d:     ["pollinations:black-forest-labs/flux.1-schnell", "pollinations:black-forest-labs/flux.1-dev"]
   asset_3d:     ["local:blender_mcp_geometry_nodes", "local:primitive_mesh"]
@@ -134,14 +135,15 @@ agent_model_map:
     primary: "qwen/qwen4-35b-a3b"
     fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b"]
     priority: "MENENGAH"
+  # OPTIMIZED: worker_coder upgrade ke Nemotron-3.5-Super-VL-120B untuk 3D/Blender complex
   worker_coder_1:
-    primary: "moonshotai/kimi-k3.1-pro"
-    fallback: ["minimaxai/minimax-m3.1-flash"]
-    priority: "MENENGAH"
+    primary: "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    fallback: ["qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
+    priority: "TINGGI"
   worker_coder_2:
-    primary: "minimaxai/minimax-m3.1-flash"
-    fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b"]
-    priority: "MENENGAH"
+    primary: "qwen/qwen4-35b-a3b"
+    fallback: ["nvidia/nemotron-3.5-super-vl-120b-a12b"]
+    priority: "TINGGI"
   worker_asset_2d:
     primary: "pollinations:black-forest-labs/flux.1-schnell"
     fallback: ["pollinations:black-forest-labs/flux.1-dev"]
@@ -182,25 +184,25 @@ model_rotation:                     # mekanisme fallback chain (E-API-01/11)
   adaptive_backoff: true
   random_jitter: [0.5, 2.0]        # jitter 0.5-2 detik antar panggilan
 
-swarm:                              # 13-21 agen; default 17 (lihat agent_model_map)
+swarm:                              # OPTIMIZED AGGRESSIVE: lebih banyak worker paralel
   tiers:
     command: [orchestrator, blackboard_keeper, sentinel]
     divisions: [research, engineering, game_assets, qa_sre]
     critics: [code_auditor, visual_inspector]
     workers:
-      research:   { min: 2, max: 4 }
-      coder:      { min: 2, max: 4 }
-      asset_2d:   { min: 1, max: 2 }
-      asset_3d:   { min: 1, max: 2 }
-      asset_video: { min: 1, max: 1 }
-      asset_audio: { min: 1, max: 1 }
-      vision_qa:  { min: 1, max: 1 }
-      librarian:  { min: 1, max: 1 }
-      skill_author: { min: 1, max: 1 }
+      research:   { min: 3, max: 6 }
+      coder:      { min: 3, max: 6 }
+      asset_2d:   { min: 2, max: 3 }
+      asset_3d:   { min: 2, max: 3 }
+      asset_video: { min: 1, max: 2 }
+      asset_audio: { min: 1, max: 2 }
+      vision_qa:  { min: 2, max: 3 }
+      librarian:  { min: 1, max: 2 }
+      skill_author: { min: 1, max: 2 }
   scaling:
-    scale_up_queue_depth: 8
-    idle_retire_minutes: 25
-    eval_interval_min: 5
+    scale_up_queue_depth: 12        # OPTIMIZED: scale up lebih cepat
+    idle_retire_minutes: 35         # OPTIMIZED: retire lebih lambat
+    eval_interval_min: 3            # OPTIMIZED: eval lebih sering
   escalation:
     conflict_between_divisions: true
     budget_pct: 90
@@ -210,24 +212,24 @@ swarm:                              # 13-21 agen; default 17 (lihat agent_model_
     max_depth: 2                    # E-SW-01: hard cap reflection loop
     arbitr_model: "router"
 
-queues:                             # lane priority (bobot) + aging
-  lanes: { control: 5, critic: 3, worker_chat: 2, worker_media: 1 }
-  starvation_floor_pct: 10          # tiap lane >= 10% per 5 menit
-  aging_per_10min: 0.1
+queues:                             # OPTIMIZED AGGRESSIVE: lane priority lebih jelas
+  lanes: { control: 8, critic: 5, worker_chat: 3, worker_media: 2 }
+  starvation_floor_pct: 15          # OPTIMIZED: floor lebih tinggi
+  aging_per_10min: 0.15             # OPTIMIZED: aging lebih cepat
 
-local_resources:                    # Resource Guard (ARCH §6.7)
-  heavy_semaphore: 2                # maks 2-3 worker berat paralel
+local_resources:                    # OPTIMIZED AGGRESSIVE: resource lebih longgar
+  heavy_semaphore: 4                # OPTIMIZED: 4 worker berat paralel
   jobs: [blender, sandbox_exec, ffmpeg, local_embed, local_tts]
-  hard_timeouts: { blender_s: 1800, sandbox_s: 600, ffmpeg_s: 1200 }
-  reaper_interval_s: 60
-  zombie_cpu_idle_min: 5
-  ram_floor_mb: 1500
-  ram_critical_mb: 800
-  disk_high_pct: 85
-  disk_critical_pct: 93
-  disk_media_quota_mb: 20000
-  thermal_throttle_c: 85
-  fd_high_watermark: 512           # E-END-03: alert fd leak
+  hard_timeouts: { blender_s: 2400, sandbox_s: 900, ffmpeg_s: 1800 }
+  reaper_interval_s: 90             # OPTIMIZED: reaper lebih jarang
+  zombie_cpu_idle_min: 8            # OPTIMIZED: zombie threshold lebih tinggi
+  ram_floor_mb: 2000                # OPTIMIZED: RAM floor lebih tinggi
+  ram_critical_mb: 1200             # OPTIMIZED: RAM critical lebih tinggi
+  disk_high_pct: 90                 # OPTIMIZED: disk high lebih tinggi
+  disk_critical_pct: 96             # OPTIMIZED: disk critical lebih tinggi
+  disk_media_quota_mb: 30000        # OPTIMIZED: quota media lebih besar
+  thermal_throttle_c: 90            # OPTIMIZED: thermal lebih tinggi
+  fd_high_watermark: 768            # OPTIMIZED: FD watermark lebih tinggi
 
 memory:
   vector:
@@ -243,9 +245,9 @@ memory:
     compress_at_pct_window: 80
     rollup_max_bullets: 10
   semantic_cache:
-    similarity_gate: 0.98           # gate ketat, bukan fuzzy (E-MEM-02)
-    ttl_hours: 24
-    audit_sample_pct: 5
+    similarity_gate: 0.92           # OPTIMIZED AGGRESSIVE: sangat agresif untuk hemat API
+    ttl_hours: 48                   # OPTIMIZED: cache lebih lama
+    audit_sample_pct: 3             # OPTIMIZED: audit lebih jarang
 
 skills:
   root: "skills/"
@@ -262,12 +264,12 @@ skills:
   adopt_nvidia_pattern: true        # frontmatter kompatibel github.com/NVIDIA/skills
 
 verification:
-  sandbox: { network: deny, env_minimal: true, max_procs: 1, max_cpu_s: 120 }
+  sandbox: { network: deny, env_minimal: true, max_procs: 2, max_cpu_s: 180 }
   asset_3d:
-    render: { angles: [45, 135, 225, 315], elevation: 20, px: 512, samples: 32 }
-    vision_rubric: { silhouette: 3, artifacts: 3, readability: 3, texture: 3 }
-    pass_threshold: 8              # dari 12
-    regen_max: 3
+    render: { angles: [45, 135, 225, 315], elevation: 20, px: 768, samples: 48 }  # OPTIMIZED AGGRESSIVE: render lebih tinggi
+    vision_rubric: { silhouette: 4, artifacts: 4, readability: 4, texture: 4 }    # OPTIMIZED: rubric lebih tinggi
+    pass_threshold: 10             # OPTIMIZED AGGRESSIVE: threshold lebih tinggi
+    regen_max: 6                   # OPTIMIZED AGGRESSIVE: sangat banyak regenerasi
   media_validation:
     png_min_bytes: 2048
     audio_rms_floor_db: -60
@@ -275,10 +277,10 @@ verification:
 
 endurance:
   checkpoint:
-    heartbeat_s: 60
+    heartbeat_s: 20                 # OPTIMIZED AGGRESSIVE: sangat sering untuk crash recovery
     node_transition: true
     session_final: true
-  backup: { on_winddown: true, dir: "state/backups/", keep_days: 7 }
+  backup: { on_winddown: true, dir: "state/backups/", keep_days: 14 }  # OPTIMIZED: backup lebih lama
   wal_checkpoint_truncate: "quiet"
   degrade_ladder: [reduce_parallelism, freeze_media, skeleton, safe_stop]
 
@@ -349,25 +351,25 @@ observability:                      # Fase 8 — observability eksternal (defaul
     dashboard_dir: "deploy/grafana/"
     refresh_s: 30
 
-bulkhead:                           # Fase 8 — E-OBS-04: isolasi slot paralel per lane
+bulkhead:                           # OPTIMIZED AGGRESSIVE: lebih banyak slot paralel
   enabled: true
-  per_lane_slots: { control: 3, critic: 2, worker_chat: 4, worker_media: 1 }
-  default_slots: 2
-  queue_cap: 32                     # kedalaman antrean per-bulkhead sebelum defer
+  per_lane_slots: { control: 5, critic: 4, worker_chat: 6, worker_media: 2 }
+  default_slots: 3
+  queue_cap: 48                     # OPTIMIZED: antrean lebih dalam
   saturated_action: defer           # defer | reject
 
-backpressure:                       # Fase 8 — E-OBS-03: tekan balik antrean
+backpressure:                       # OPTIMIZED AGGRESSIVE: backpressure lebih longgar
   enabled: true
-  queue_high_watermark: 40          # total antrean -> mulai shed (media dulu)
-  queue_reject_at: 80               # total antrean -> tolak tugas baru
-  lane_high_watermark: 16
+  queue_high_watermark: 60          # OPTIMIZED: watermark lebih tinggi
+  queue_reject_at: 120              # OPTIMIZED: reject lebih tinggi
+  lane_high_watermark: 24           # OPTIMIZED: lane watermark lebih tinggi
   vip_lanes: [control]              # lane yang tidak pernah ditolak
   shed_media_first: true
-  cooldown_s: 60
+  cooldown_s: 90                    # OPTIMIZED: cooldown lebih lama
 
-maintenance:                        # dispatch berkala librarian/skill_author (STATUS §3.7)
+maintenance:                        # OPTIMIZED AGGRESSIVE: maintenance lebih sering
   enabled: true
-  librarian_interval_s: 3600        # audit decay + cache tiap 1 jam runtime
-  skill_author_interval_s: 7200     # auto-authoring tiap 2 jam runtime
+  librarian_interval_s: 1800        # OPTIMIZED: audit tiap 30 menit
+  skill_author_interval_s: 3600     # OPTIMIZED: auto-authoring tiap 1 jam
   run_on_winddown: true             # sekali saat wind-down sesi
-  max_tasks_per_run: 4
+  max_tasks_per_run: 6              # OPTIMIZED: lebih banyak task per run
