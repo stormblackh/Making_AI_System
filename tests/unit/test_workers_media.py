@@ -225,7 +225,7 @@ async def test_asset_2d_success(
     rows = db.query_all("SELECT * FROM artifacts WHERE task_id=? AND kind='png'", (node_id,))
     assert len(rows) == 1 and rows[0]["mission_id"] == mission_id
     # Prompt (beserta negative) hasil LLM mengalir ke pabrik; network call tanpa guard.
-    assert "kucing pixel art hutan" in prompts[0][prompt"] if False else prompts[0]["prompt"]
+    assert "kucing pixel art hutan" in prompts[0]["prompt"]
     assert "blur" in prompts[0]["prompt"] and guard.kinds == []
 
 
