@@ -54,6 +54,38 @@ def payloads(events: EventsRepo, kind: str) -> list[dict]:
     return [json.loads(r["payload"]) for r in events.recent(kind=kind, limit=20)][::-1]
 
 
+def _expected_tally(settings, n: int) -> Counter:
+    """Cermin murni logika evaluate() untuk menghitung tally HARAPAN (w6).
+
+    Ambang dibaca dari SSOT sehingga tuning watermark tidak merusak chaos
+    test ini; replika 1:1 urutan keputusan core/backpressure.evaluate.
+    """
+    cfg = settings.backpressure
+    vip = set(cfg.vip_lanes)
+    total = 0
+    lane_depth = {lane: 0 for lane in ("control", "critic", "worker_chat", "worker_media")}
+    tally: Counter = Counter()
+    for i in range(n):
+        lane = _FLOOD_PATTERN[i % len(_FLOOD_PATTERN)]
+        if total >= cfg.queue_reject_at and lane not in vip:
+            decision = BackpressureDecision.REJECT
+        elif (
+            total >= cfg.queue_high_watermark
+            and cfg.shed_media_first
+            and lane == "worker_media"
+        ):
+            decision = BackpressureDecision.SHED
+        elif lane_depth[lane] >= cfg.lane_high_watermark:
+            decision = BackpressureDecision.SHED
+        else:
+            decision = BackpressureDecision.ALLOW
+        tally[(lane, decision)] += 1
+        if decision is BackpressureDecision.ALLOW:
+            total += 1  # eksekusi 20 ms: belum selesai saat kedatangan berikutnya
+            lane_depth[lane] += 1
+    return tally
+
+
 def snap(**kwargs) -> ResourceSnapshot:
     """Snapshot supervisor sehat secara default; override via kwargs."""
     base: dict = {
@@ -97,25 +129,33 @@ async def test_banjir_100_tugas_resource_exhaustion(db, settings, events) -> Non
         *(arrive(_FLOOD_PATTERN[i % len(_FLOOD_PATTERN)]) for i in range(100))
     )
 
-    # ---- (a) non-VIP di-SHED setelah watermark; VIP tetap ALLOW
-    assert tally[("control", BackpressureDecision.ALLOW)] == 10  # 10 kedatangan control
-    assert tally[("control", BackpressureDecision.REJECT)] == 0
-    assert tally[("control", BackpressureDecision.SHED)] == 0
-    assert tally[("worker_media", BackpressureDecision.SHED)] == 12  # zona >= 40
-    assert tally[("worker_chat", BackpressureDecision.SHED)] == 24  # lane watermark 16
-    assert tally[("critic", BackpressureDecision.SHED)] == 14
+    # ---- (a) non-VIP di-SHED setelah watermark; VIP tetap ALLOW.
+    # w6: tally harapan dihitung CERMIN evaluate() dari ambang SSOT (anti-brittle).
+    expected = _expected_tally(settings, 100)
+    assert tally == expected
     assert sum(tally.values()) == 100
+    # VIP: seluruh kedatangan control lolos (imun REJECT/SHED di pola banjir).
+    assert tally[("control", BackpressureDecision.ALLOW)] == sum(
+        1 for i in range(100) if _FLOOD_PATTERN[i % len(_FLOOD_PATTERN)] == "control"
+    )
+    assert tally[("control", BackpressureDecision.REJECT)] == 0
     # Event shed tercatat (cooldown meredam sisanya menjadi satu).
     assert len(payloads(events, "backpressure_shed")) == 1
     # Bulkhead tidak jenuh (antrean admission per lane < queue_cap) — selesai bersih.
-    assert bm.stats()["worker_chat"] == {"used": 0, "slots": 4, "depth": 0}
+    assert bm.stats()["worker_chat"] == {
+        "used": 0,
+        "slots": settings.bulkhead.per_lane_slots["worker_chat"],
+        "depth": 0,
+    }
 
-    # ---- (c) penumpukan berlanjut: queue repo melaporkan depth 85 (> reject_at)
-    bp.set_total_depth(85)
-    assert bp.total_depth() == 85
-    assert await bp.aevaluate(85, "worker_chat", 3) is BackpressureDecision.REJECT
-    assert await bp.aevaluate(85, "worker_media", 3) is BackpressureDecision.REJECT
-    assert await bp.aevaluate(85, "control", 3) is BackpressureDecision.ALLOW  # VIP
+    # ---- (c) penumpukan berlanjut: depth melewati reject_at SSOT
+    reject_at = settings.backpressure.queue_reject_at
+    deep = reject_at + 5
+    bp.set_total_depth(deep)
+    assert bp.total_depth() == deep
+    assert await bp.aevaluate(deep, "worker_chat", 3) is BackpressureDecision.REJECT
+    assert await bp.aevaluate(deep, "worker_media", 3) is BackpressureDecision.REJECT
+    assert await bp.aevaluate(deep, "control", 3) is BackpressureDecision.ALLOW  # VIP
     rejects = payloads(events, "backpressure_reject")
     assert len(rejects) == 1
     assert rejects[0]["lane"] == "worker_chat"
@@ -124,9 +164,13 @@ async def test_banjir_100_tugas_resource_exhaustion(db, settings, events) -> Non
     assert await sup.tick(snap()) == "L0"  # baseline sehat, tanpa transisi
     kritis = snap(ram_available_mb=100.0, cpu_percent=97.0)  # < ram_critical_mb
     assert await sup.tick(kritis) == "reduce_parallelism"
-    # Koordinasi: paralelisme bulkhead dibagi dua (set_scale(0.5)).
-    assert bm.slots("worker_chat") == 2
-    assert bm.slots("control") == 2
+    # Koordinasi: paralelisme bulkhead dibagi dua (set_scale(0.5), ambang SSOT).
+    assert bm.slots("worker_chat") == max(
+        1, round(settings.bulkhead.per_lane_slots["worker_chat"] * 0.5)
+    )
+    assert bm.slots("control") == max(
+        1, round(settings.bulkhead.per_lane_slots["control"] * 0.5)
+    )
     assert await sup.tick(kritis) == "freeze_media"
     assert await sup.tick(kritis) == "skeleton"
     # Koordinasi: backpressure mode reject-only non-VIP (VIP tetap dievaluasi).

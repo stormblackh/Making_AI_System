@@ -56,15 +56,24 @@ async def test_media_hang_tidak_menyeret_lane_lain(settings, events) -> None:
             # timeout 5 s hanyalah pengaman supaya test tidak menggantung.
             await asyncio.wait_for(release.wait(), timeout=5.0)
 
-    hang_task = asyncio.create_task(hang_media())
-    await asyncio.sleep(0.01)  # satu-satunya slot media kini dipegang task hang
-    assert bm.stats()["worker_media"]["used"] == 1
+    # w6: pegang SEMUA slot media (jumlah slot dari SSOT) dengan hang — tidak
+    # boleh ada slot bocor yang menguras antrean (anti-brittle tuning config).
+    hang_tasks = [
+        asyncio.create_task(hang_media()) for _ in range(bm.slots("worker_media"))
+    ]
+    await asyncio.sleep(0.01)
+    assert bm.stats()["worker_media"]["used"] == bm.slots("worker_media")
 
-    # Banjir 40 tugas media: 32 mengisi antrean admission (queue_cap), 8 defer.
-    media_flood = [asyncio.create_task(run_media(bm, 0.001)) for _ in range(40)]
+    # Banjir media: queue_cap mengisi antrean admission penuh, sisanya defer.
+    cap = settings.bulkhead.queue_cap
+    media_flood = [
+        asyncio.create_task(run_media(bm, 0.001)) for _ in range(cap + 8)
+    ]
     await asyncio.sleep(0.05)
-    assert bm.depth("worker_media") == 32  # antrean admission penuh
-    assert bm.stats()["worker_media"]["used"] == 1  # hang masih memegang slot
+    assert bm.depth("worker_media") == cap  # antrean admission penuh
+    assert (
+        bm.stats()["worker_media"]["used"] == bm.slots("worker_media")
+    )  # hang masih memegang semua slot
 
     # ---- (a) lane lain tetap hidup sampai selesai dalam waktu wajar
     t0 = time.monotonic()
@@ -85,22 +94,30 @@ async def test_media_hang_tidak_menyeret_lane_lain(settings, events) -> None:
     sat = events.recent(kind="bulkhead_saturated")
     assert len(sat) == 1
     assert json.loads(sat[0]["payload"])["lane"] == "worker_media"
-    assert json.loads(sat[0]["payload"])["depth"] == 32
+    assert json.loads(sat[0]["payload"])["depth"] == settings.bulkhead.queue_cap
 
     # ---- (d) task hang dilepas → media pulih: antrean tersalurkan habis.
     release.set()
-    await asyncio.wait_for(hang_task, timeout=2.0)
+    await asyncio.wait_for(asyncio.gather(*hang_tasks), timeout=2.0)
     results = await asyncio.wait_for(asyncio.gather(*media_flood), timeout=5.0)
-    assert len(results) == 40
+    assert len(results) == cap + 8
     assert set(results) <= {"ok", "deferred"}
-    assert results.count("deferred") == 8  # 40 - 32 waiter yang lolos antrean
-    assert results.count("ok") == 32
+    assert results.count("deferred") == 8  # (cap + 8) - cap waiter yang lolos antrean
+    assert results.count("ok") == cap
 
     # Tugas media baru langsung dilayani lagi (lane pulih penuh).
     t1 = time.monotonic()
     assert await asyncio.wait_for(run_media(bm, 0.001), timeout=1.0) == "ok"
     assert time.monotonic() - t1 < 1.0
-    assert bm.stats()["worker_media"] == {"used": 0, "slots": 1, "depth": 0}
-    assert bm.stats()["worker_chat"] == {"used": 0, "slots": 4, "depth": 0}
+    assert bm.stats()["worker_media"] == {
+        "used": 0,
+        "slots": settings.bulkhead.per_lane_slots["worker_media"],
+        "depth": 0,
+    }
+    assert bm.stats()["worker_chat"] == {
+        "used": 0,
+        "slots": settings.bulkhead.per_lane_slots["worker_chat"],
+        "depth": 0,
+    }
     # Tidak ada event jenuh tambahan setelah pulih (debounce tidak bocor).
     assert len(events.recent(kind="bulkhead_saturated")) == 1

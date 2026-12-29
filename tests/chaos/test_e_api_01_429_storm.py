@@ -116,9 +116,12 @@ async def test_429_storm_aimd_rotasi_event_dan_pencatatan(
     # (b) AIMD multiplicative decrease untuk key pertama (dua kali kena 429 di m1).
     assumed = settings.nim.limits.assumed_rpm_per_key_model
     factor = settings.nim.limits.aimd.decrease_factor
+    floor = settings.nim.limits.aimd.floor_rpm
     assert engine.limiter.capacity(1, "m1") < assumed
-    assert engine.limiter.capacity(1, "m1") == pytest.approx(assumed * factor * factor)
-    assert engine.limiter.capacity(1, "m1") >= settings.nim.limits.aimd.floor_rpm
+    # w6: multiplicative decrease DI-CLAMP floor (bila assumed*factor^2 < floor,
+    # kapasitas berhenti di floor) — persis kontrak AimdLimiter.
+    assert engine.limiter.capacity(1, "m1") == pytest.approx(max(floor, assumed * factor * factor))
+    assert engine.limiter.capacity(1, "m1") >= floor
 
     # (c) key_pool_state: key-1 cooldown (2x 429 beruntun), lainnya active.
     rows = db.query_all("SELECT key_idx, status, consecutive_429 FROM key_pool_state")
