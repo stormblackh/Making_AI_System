@@ -358,7 +358,11 @@ guardrails:                         # Fase 8 — E-OBS-01/02 (lihat core/guardra
     cooldown_s: 900
   nemoguard:                        # skor model NIM — kategori tambahan E-OBS-01
     enabled: false                  # OFF default; gagal model -> heuristik jalan
-    model_id: "nvidia/nemoguard-jailbreak-detect-v1"   # verifikasi slug via probe
+    model_id: "nvidia/llama-3.1-nemoguard-8b-content-safety"
+    # ^ slug DIVERIFIKASI 29 Des 2026 (halaman + docs.api.nvidia.com):
+    #   Free Endpoint ADA tapi berstatus deprecated ("transition to another
+    #   model") — heuristik offline tetap pengambil keputusan (default OFF);
+    #   probe --live memvalidasi kapan pun.
     fallback_models: []
     max_tokens: 512
     temperature: 0.0
