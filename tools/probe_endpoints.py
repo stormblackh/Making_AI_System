@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from typing import Any
 
@@ -156,15 +157,145 @@ def print_table(result: dict[str, Any]) -> None:
             print(f"  - {model}")
     else:
         print("semua model yang dibutuhkan hadir di manifest.")
+    if "live" in result:
+        print("\nUJI NYATA (1 panggilan per model, mode --live):")
+        for row in result["live"]:
+            status = "OK" if row["ok"] else "GAGAL"
+            extra = f" — {row['error']}" if row.get("error") else ""
+            print(f"  {status} {row['model']} ({row['latency_ms']} ms){extra}")
+
+
+async def _live_check_chat(
+    client: httpx.AsyncClient, base: str, key: str, model: str
+) -> dict[str, Any]:
+    """Satu panggilan chat 1-token: bukti definitif model BISA DIPAKAI.
+
+    Manifest /models hanya membuktikan slug terdaftar — bukan bahwa endpoint
+    hosted-nya melayani key gratis (kasus w5: slug embed-qa-4 404, slug
+    nemotron-3.5-embed-8b hanya self-host). Panggilan inilah yang menutup
+    salah-interpretasi "ada di katalog = bisa dipakai".
+    """
+    started = time.monotonic()
+    try:
+        resp = await client.post(
+            f"{base.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "model": model,
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 1,
+                "stream": False,
+            },
+            timeout=60.0,
+        )
+        latency_ms = int((time.monotonic() - started) * 1000)
+        if 200 <= resp.status_code < 300:
+            return {"model": model, "ok": True, "latency_ms": latency_ms, "error": None}
+        return {
+            "model": model,
+            "ok": False,
+            "latency_ms": latency_ms,
+            "error": f"HTTP {resp.status_code}: {resp.text[-120:]}",
+        }
+    except Exception as exc:  # noqa: BLE001 — jaringan/timeout dihitung gagal
+        return {
+            "model": model,
+            "ok": False,
+            "latency_ms": int((time.monotonic() - started) * 1000),
+            "error": f"{type(exc).__name__}",
+        }
+
+
+async def _live_check_embed(
+    client: httpx.AsyncClient, base: str, key: str, model: str
+) -> dict[str, Any]:
+    """Satu panggilan embeddings "ping": bukti endpoint embed melayani key."""
+    started = time.monotonic()
+    try:
+        resp = await client.post(
+            f"{base.rstrip('/')}/embeddings",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"model": model, "input": ["ping"], "input_type": "query"},
+            timeout=60.0,
+        )
+        latency_ms = int((time.monotonic() - started) * 1000)
+        if 200 <= resp.status_code < 300:
+            return {"model": model, "ok": True, "latency_ms": latency_ms, "error": None}
+        return {
+            "model": model,
+            "ok": False,
+            "latency_ms": latency_ms,
+            "error": f"HTTP {resp.status_code}: {resp.text[-120:]}",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "model": model,
+            "ok": False,
+            "latency_ms": int((time.monotonic() - started) * 1000),
+            "error": f"{type(exc).__name__}",
+        }
+
+
+async def probe_live(
+    settings: Settings,
+    keys: list[str],
+    result: dict[str, Any],
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> list[dict[str, Any]]:
+    """Uji nyata satu panggilan per model dibutuhkan (chat 1-token + embed ping).
+
+    Hasil ditempel ke ``result['live']`` dan dikembalikan; dipakai CLI
+    ``python -m tools.probe_endpoints --live``. Model dengan manifest hilang
+    TIDAK ditembak (dipastikan gagal dari manifest) — hemat panggilan.
+    """
+    base = settings.nim.base_urls.chat
+    embed_models = set(settings.models.embed)
+    needed = [m for m in required_models(settings) if m not in result.get("missing", [])]
+    live: list[dict[str, Any]] = []
+    key = next((k for k in keys if k), "")
+    if not key:
+        return live
+    client = httpx.AsyncClient(transport=transport)
+    try:
+        for model in needed:
+            if model in embed_models:
+                row = await _live_check_embed(client, base, key, model)
+            else:
+                row = await _live_check_chat(client, base, key, model)
+            live.append(row)
+    finally:
+        await client.aclose()
+    result["live"] = live
+    return live
 
 
 def main() -> int:
-    """Entry point CLI: probe endpoint nyata; exit 1 bila ada model hilang."""
+    """Entry point CLI: probe endpoint nyata; exit 1 bila ada model hilang.
+
+    ``--live``: tambahan 1 panggilan nyata per model (chat 1-token, embed ping)
+    — jawab definitif "model ini bisa dipakai di NIM gratis atau tidak".
+    """
     settings = load_config()
     keys = settings.nim_keys()
+    if not any(keys):
+        print("BELUM ADA key NIM terisi — salin config/keys.env.example ke")
+        print("config/keys.env lalu isi NIM_KEY_1..5 (https://build.nvidia.com).")
+        return 1
+    live_mode = "--live" in sys.argv
     result = asyncio.run(probe(settings, keys))
+
+    async def _run_live() -> None:
+        await probe_live(settings, keys, result)
+
+    if live_mode:
+        asyncio.run(_run_live())
     print_table(result)
-    return 1 if result["missing"] else 0
+    if result["missing"]:
+        return 1
+    if live_mode and any(not row["ok"] for row in result.get("live", [])):
+        return 2  # manifest OK tapi panggilan nyata gagal — periksa slug/endpoint
+    return 0
 
 
 if __name__ == "__main__":
