@@ -87,6 +87,7 @@ def insert_artifact(db: Database, mission_id: str) -> None:
          "beef", 2048, None, now_iso()),
     )
 
+
 # --------------------------------------------------------------- metrik jam
 
 async def test_hour_tick_records_metrics_and_summary(
