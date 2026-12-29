@@ -64,18 +64,21 @@ class DagRepo:
         budget_tokens: int,
         session_id: str,
         status: str = "planning",
+        complexity: str | None = None,
     ) -> str:
         """Buat baris missions; return mission_id (ULID baru).
 
         `mission_id` di dalam spec disinkronkan dengan PK baris supaya JSON
         tersimpan selalu konsisten dengan identitas misi di DB.
+        `complexity` (w6.1): easy|medium|hard|critical dari classify_complexity
+        (migrasi 003); None -> NULL (pra-w6 / gate off, worker baca medium).
         """
         mission_id = new_id("mission")
         stored = spec.model_copy(update={"mission_id": mission_id})
         status_val = MissionStatus(str(status)).value
         self.db.execute(
             "INSERT INTO missions(id, raw_input, mission_spec, status, budget_tokens,"
-            " spent_tokens, created_at, session_id) VALUES(?,?,?,?,?,?,?,?)",
+            " spent_tokens, created_at, session_id, complexity) VALUES(?,?,?,?,?,?,?,?,?)",
             (
                 mission_id,
                 raw_input,
@@ -85,6 +88,7 @@ class DagRepo:
                 0,
                 now_iso(),
                 session_id,
+                complexity,
             ),
         )
         return mission_id

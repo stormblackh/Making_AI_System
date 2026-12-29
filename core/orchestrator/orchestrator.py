@@ -34,6 +34,7 @@ from core.config_loader import Settings
 from core.contracts import MissionSpec
 from core.ids import new_id
 from core.nimmesh import NimEngine
+from core.nimmesh.ensembles import classify_complexity
 from core.orchestrator.got_decompose import GotCandidate, GotDecompose
 from core.state.checkpoint import CheckpointRepo
 from core.state.dag_repo import DagRepo
@@ -52,7 +53,8 @@ class PlanOutcome(BaseModel):
 
     candidates_considered: jumlah kandidat yang dicoba ke validator,
     kumulatif lintas ronde decompose. est_tokens: jumlah est.tokens node
-    kandidat terpilih.
+    kandidat terpilih. complexity (w6.1): hasil classify_complexity —
+    dipakai worker untuk kebijakan test-time-compute (n_samples/moa).
     """
 
     mission_id: str
@@ -63,6 +65,7 @@ class PlanOutcome(BaseModel):
     validation_ok: bool
     warnings: list[str] = []
     assumptions: list[str] = []
+    complexity: str = "medium"
 
 
 class _PlanningErrorFallback(Exception):
@@ -223,6 +226,19 @@ class Orchestrator:
         clarify_outcome = await _await_maybe(self.clarify.run(raw_goal, spec))
         spec = clarify_outcome.spec
 
+        # Tahap 2b — w6.1 complexity routing: klasifikasi kompleksitas misi
+        # via chain router (decision-8b); disimpan ke missions.complexity
+        # (migrasi 003) dan dipakai worker memilih kebijakan ensemble.
+        complexity = "medium"
+        if self.settings.ensembles.enabled and self.settings.ensembles.complexity_gate:
+            verdict = await classify_complexity(self.structured, raw_goal)
+            complexity = verdict.complexity
+            await self.events.alog(
+                "complexity_classified",
+                "info",
+                {"complexity": complexity, "reason": verdict.reason[:200]},
+            )
+
         # Tahap 3-5 — GoT decompose + vote + validasi berurutan per kandidat.
         context = _clarify_context(clarify_outcome)
         considered = 0
@@ -265,7 +281,8 @@ class Orchestrator:
 
         # Tahap 6 — Emit DAG: materialisasi misi + node + edge (tulisan via repo).
         mission_id, node_ids = await asyncio.to_thread(
-            self._materialize, raw_goal, spec, budget_tokens, session_id, chosen
+            self._materialize, raw_goal, spec, budget_tokens, session_id, chosen,
+            complexity,
         )
 
         # Tahap 7 — validasi ulang dengan node DB ASLI (hasil wajib ok).
@@ -307,6 +324,7 @@ class Orchestrator:
             validation_ok=bool(final.ok),
             warnings=[*chosen_warnings, *list(final.warnings)],
             assumptions=assumptions,
+            complexity=complexity,
         )
 
     # ------------------------------------------------------------- helpers
@@ -318,6 +336,7 @@ class Orchestrator:
         budget_tokens: int,
         session_id: str | None,
         chosen: GotCandidate,
+        complexity: str = "medium",
     ) -> tuple[str, list[str]]:
         """Sinkron (dipanggil via asyncio.to_thread): tulis missions + DAG ke DB.
 
@@ -325,7 +344,8 @@ class Orchestrator:
         node/edge/checkpoint berikutnya memakai mission_id hasil sinkronisasi.
         """
         mission_id = self.dag.create_mission(
-            raw_goal, spec, budget_tokens, session_id or new_id("sess_")
+            raw_goal, spec, budget_tokens, session_id or new_id("sess_"),
+            complexity=complexity,
         )
         key_to_id: dict[str, str] = {}
         node_ids: list[str] = []
