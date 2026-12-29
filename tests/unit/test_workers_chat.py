@@ -124,6 +124,21 @@ def json_handler(payload: Any, counter: dict[str, int] | None = None) -> Any:
     return text_handler(json.dumps(payload), counter)
 
 
+def seq_chat(contents: list[str]) -> Any:
+    """Handler chat berurutan: panggilan ke-n memuat contents[n] (terakhir diulang)."""
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/embeddings"):
+            return embeddings_ok(request)
+        idx = seq_chat.n  # type: ignore[attr-defined]
+        seq_chat.n = idx + 1  # type: ignore[attr-defined]
+        content = contents[min(idx, len(contents) - 1)]
+        return _sse_response(content)
+
+    seq_chat.n = 0  # type: ignore[attr-defined]
+    return _handler
+
+
 def queued_handler(contents: list[str]) -> Any:
     """Handler antrean: panggilan chat ke-N memuat contents[N] (lalu 'ok')."""
     remaining = list(contents)
@@ -655,3 +670,48 @@ async def test_skill_author_worker_teks_bebas_dibungkus(
     assert data["status"] == "active"
     assert data["name"] == "sop-deploy-video-berulang"
     assert (tmp_root / "skills" / "_auto" / "sop-deploy-video-berulang" / "SKILL.md").is_file()
+
+
+# ------------------------------------------------------------- w6 reflexion
+
+
+async def test_coder_reflexion_pulih_dari_kegagalan_sandbox(
+    settings: Settings, db: Database, events: EventsRepo, fake_keys: list[str]
+) -> None:
+    """w6: ronde-1 gagal pytest -> kritik-diri -> ronde-2 KORREKSI lulus.
+
+    Tanpa reflexion (gate off), misi ini akan E-LOC-02 + requeue pool;
+    dengan reflexion, perbaikan terjadi DI DALAM worker (hemat siklus).
+    """
+    settings.ensembles.enabled = True
+    settings.ensembles.coder_reflexion_passes = 1
+    test_calc = "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
+    bad = _code_plan(
+        [{"path": "calc.py", "content": "def add(a, b):\n    return a - b\n"}],
+        [{"path": "test_calc.py", "content": test_calc}],
+    )
+    good = _code_plan(
+        [{"path": "calc.py", "content": "def add(a, b):\n    return a + b\n"}],
+        [{"path": "test_calc.py", "content": test_calc}],
+    )
+    engine = make_engine(settings, db, seq_chat([bad, good]), fake_keys)
+    ctx = make_ctx(settings, db, events, engine)
+
+    dag = DagRepo(db)
+    _mission, node_id = make_mission_node(
+        dag, NodeType.CODE, "Reflexion calc", ["lulus pytest"]
+    )
+    result = await CoderWorker(ctx).run_task(
+        make_task(node_id, NodeType.CODE, "Reflexion calc", ["lulus pytest"])
+    )
+
+    assert result.ok is True, result.output
+    assert "exit 0" in (result.output or "")
+    # File final = versi KORREKSI (a + b), bukan versi gagal (a - b).
+    assert (paths.resolve_read(f"workspace/code/{node_id}/calc.py")).read_text(
+        encoding="utf-8"
+    ).strip() == "def add(a, b):\n    return a + b"
+    # Event reflexion tercatat tepat sekali (ronde-1 gagal).
+    rows = events.recent(kind="coder_reflexion")
+    assert len(rows) == 1
+    assert json.loads(rows[0]["payload"])["node_id"] == node_id
