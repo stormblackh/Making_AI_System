@@ -434,3 +434,21 @@ ensembles:
     medium:   { n_samples: 1, debate: true,  moa: false }
     hard:     { n_samples: 2, debate: true,  moa: true }
     critical: { n_samples: 3, debate: true,  moa: true }
+
+# ============================== CONTROL CENTER UI (w7) ==============================
+# Server UI lokal (ui/control_center.py) — REST + SSE + static SPA, stdlib
+# asyncio (pola prometheus_client; TANPA dependensi baru). `mais ui` menjalankan
+# server lalu membuka jendela app (chromium --app; fallback browser biasa) —
+# pasang entry menu Linux via scripts/install_desktop_app.py.
+ui:
+  enabled: true
+  host: 127.0.0.1              # SELALU loopback — UI hanya membaca state lokal
+  port: 8787
+  open_on_start: true           # buka jendela app otomatis saat `mais ui`
+  events_poll_s: 1.0           # interval polling event untuk stream SSE
+  sse_heartbeat_s: 15.0         # keepalive ": ping" saat sepi (detak jendela)
+  max_events: 300              # batas baris event per permintaan
+  max_missions: 100             # batas baris daftar misi
+  max_llm_calls: 500           # batas baris llm_calls per misi
+  max_body_bytes: 16384        # batas body POST (anti abuse lokal)
+  goal_max_chars: 2000         # panjang maksimum teks misi dari form UI
