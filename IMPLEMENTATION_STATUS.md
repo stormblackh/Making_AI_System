@@ -3,7 +3,7 @@
 Dokumen ini ditulis untuk **AI/kontributor lanjutan** yang menuntaskan sisa fase.
 Baca dulu: [docs/CONVENTIONS.md](docs/CONVENTIONS.md) (standar wajib), lalu dokumen ini.
 
-**Baseline aktual (terverifikasi ulang per gelombang w5.2, bukan klaim): 117 file source (~19.980 baris) + 67 file test (~14.000 baris); `python -m pytest tests/ -q` → 478 passed, 0 failed (100% offline); `ruff check .` bersih; `python -m mypy core/ tools/ mcp/ ui/ scripts/ assets/` → 0 error di 117 file; CI GitHub Actions aktif (`.github/workflows/ci.yml`, Python 3.11+3.12, ruff+mypy+pytest; run pertama di 04d7d41 merah di step pytest — diagnosa via anotasi plugin, lihat CHANGELOG w5.2).** Riwayat git: `feat(w5-fondasi)` → `feat(w5)` (6 paket paralel a–f) → `feat(w5-wiring)` → `docs(w5)` → `fix(w5.1)` → `feat(w5.2)`. Angka SELALU dihitung ulang via pytest/git — jangan percaya angka dokumen sebelumnya.
+**Baseline aktual (terverifikasi ulang per gelombang w6.2, bukan klaim): 119 file source + 70 file test; `python -m pytest tests/ -q` → 517 passed, 0 failed (100% offline); `ruff check .` bersih; `python -m mypy core/ tools/ mcp/ ui/ scripts/ assets/` → 0 error di 119 file; CI GitHub Actions aktif (`.github/workflows/ci.yml`, Python 3.11+3.12, ruff+mypy+pytest).** Riwayat git: `feat(w5-fondasi)` → … → `feat(w5.2)` → `feat(w6)` → `feat(w6.1)` (complexity routing penuh + eval harness) → `feat(w6.2)` (eskalasi adaptif + konsensus visual + slug guard terverifikasi; detail CHANGELOG & RESEARCH_DEEP_DIVE §7). Angka SELALU dihitung ulang via pytest/git — jangan percaya angka dokumen sebelumnya.
 
 ## 1. Peta Status per Fase ROADMAP
 
@@ -54,7 +54,7 @@ python -m core.main_entry status && python -m core.main_entry report
 
 ## 3. Sisa Pekerjaan (Prioritas Turun)
 
-1. **Validasi API nyata (Fase 7 acceptance)**: isi `config/keys.env` → `python -m tools.probe_endpoints` (koreksi slug bila perlu; `nemotron-3-ultra-550b-a55b` belum terverifikasi katalog, fallback `kimi-k3.1-pro` terkonfirmasi) → jalankan 3 misi referensi ROADMAP §Fase 7 → simpan laporan `logs/report/`.
+1. **Validasi API nyata (Fase 7 acceptance)**: isi `config/keys.env` → `python -m tools.probe_endpoints --live` (w6: 1 panggilan nyata per model — menjawab "bisa dipakai atau tidak" secara definitif; semua slug chain kini terverifikasi katalog 28 Des 2026, lihat RESEARCH_DEEP_DIVE §7.1) → jalankan 3 misi referensi ROADMAP §Fase 7 → simpan laporan `logs/report/`.
 2. **Soak 12 jam nyata dengan observability aktif**: `deploy/docker compose up -d` + flag `observability.*.enabled: true` → soak; kriteria RAM ±10%, fd stabil, WAL < 200 MB, performa tidak turun >10%.
 3. **NemoGuard verifikasi model nyata** (opsional, lihat §1 detail — jalur offline selesai w5.2).
 4. **Jalur Blender asli**: jalur trimesh fallback teruji CI; jalur `--background --factory-startup --python` menunggu mesin dengan blender (chaos E-LOC-02 memakai stub executable).
