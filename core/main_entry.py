@@ -5,7 +5,7 @@ wiring: membangun Runtime dari komponen inti, menerjemahkan argv menjadi
 panggilan ``cmd_*``, dan mencetak ringkasan. TIDAK ada logika bisnis baru —
 semua pekerjaan ada di modul inti (orchestrator, swarm, state, observability).
 
-Subcommand: ``plan | run | resume | status | report | probe``.
+Subcommand: ``plan | run | resume | status | report | probe | ui``.
 Kode exit: 0 sukses; 1 galat runtime; 2 kegagalan planning/argumen; 130 Ctrl-C.
 """
 
@@ -321,6 +321,36 @@ async def cmd_probe(rt: Runtime) -> int:
     return 0 if report.ok else 1
 
 
+async def cmd_ui(rt: Runtime) -> int:
+    """Jalankan Control Center (w7): server UI lokal + jendela app desktop.
+
+    Server stdlib asyncio (ui/control_center.py) membaca state DB read-only;
+    misi baru dari form tetap lewat subprocess ``plan``+``run`` (guardrail +
+    backpressure jalur produksi). ``open_on_start`` meluncurkan jendela app
+    (chromium --app) — terasa aplikasi native, fallback browser biasa.
+    """
+    from ui.app_window import open_app_window
+    from ui.control_center import ControlCenter
+
+    if not rt.settings.ui.enabled:
+        print("control center dinonaktifkan (SSOT ui.enabled=false)")
+        return 1
+    cc = ControlCenter(rt.settings, rt.db, rt.events)
+    await cc.start()
+    url = f"http://{rt.settings.ui.host}:{cc.port}/"
+    if rt.settings.ui.open_on_start:
+        opened = await asyncio.to_thread(open_app_window, url)
+        print(f"control center dibuka ({'jendela app' if opened else 'browser'}): {url}")
+    else:
+        print(f"control center: {url}")
+    print("Ctrl-C untuk berhenti")
+    try:
+        await cc.wait()
+    finally:
+        await cc.stop()
+    return 0
+
+
 # ------------------------------------------------------------------ parser
 
 
@@ -340,6 +370,9 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="status swarm sekali pandang")
     sub.add_parser("report", help="tulis laporan harian ke logs/report/")
     sub.add_parser("probe", help="probe kesehatan model & key pool")
+    sub.add_parser(
+        "ui", help="jalankan Control Center (server UI lokal + jendela app)"
+    )
     return parser
 
 
@@ -359,7 +392,7 @@ async def _shutdown_engine(rt: Runtime) -> None:
 
 async def _dispatch(rt: Runtime, args: argparse.Namespace) -> int:
     """Jalankan satu subcommand di event loop; engine ditutup di akhir."""
-    long_running = args.command in ("run", "resume")
+    long_running = args.command in ("run", "resume", "ui")
     try:
         if long_running:
             await rt.start_observability()
@@ -373,6 +406,8 @@ async def _dispatch(rt: Runtime, args: argparse.Namespace) -> int:
             await cmd_status(rt)
         elif args.command == "report":
             await cmd_report(rt)
+        elif args.command == "ui":
+            return await cmd_ui(rt)
         else:  # probe — satu-satunya subcommand tersisa
             return await cmd_probe(rt)
         return 0
