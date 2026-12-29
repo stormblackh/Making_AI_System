@@ -41,6 +41,10 @@ mais = "core.main_entry:main"
 [tool.setuptools.packages.find]
 include = ["core*", "assets*", "ui*", "mcp*", "tools*", "scripts*"]
 
+[tool.setuptools.package-data]
+# Static SPA Control Center ikut terpasang bersama paket ui (mais ui).
+ui = ["static/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=MAIS Control Center
+GenericName=AI Multi-Agent Swarm
+Comment=Mission control swarm AI lokal — misi, DAG, event, model mesh, artifact
+Comment[id]=Kendali misi swarm AI lokal — misi, DAG, event, model mesh, artifact
+Exec=mais ui
+Icon=mais-control-center
+Terminal=false
+Categories=Development;Science;ArtificialIntelligence;
+StartupWMClass=mais-control-center
+Keywords=mais;ai;swarm;agent;nim;blender;
