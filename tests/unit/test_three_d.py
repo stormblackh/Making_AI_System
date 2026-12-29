@@ -69,12 +69,23 @@ def _payloads(events: EventsRepo, kind: str) -> list[dict]:
     return [json.loads(r["payload"]) for r in rows][::-1]
 
 
+def _dead_blender(settings: Settings) -> BlenderCtl:
+    """BlenderCtl dengan binary yang PASTI tidak ada (env-independen).
+
+    w6: mesin dev user memiliki blender asli — test 'tanpa blender' tidak
+    boleh bergantung pada lingkungan (bug portabilitas ditemukan di laptop
+    pemilik repo). Inject binary mati membuat jalur deterministik.
+    """
+    return BlenderCtl(settings, binary="/tidak-ada/blender-mais-test")
+
+
 async def test_fallback_primitive_mesh_no_blender(
     settings: Settings, events: EventsRepo, tmp_root: Path
 ) -> None:
     """Tanpa blender -> jalur primitive_mesh: .glb valid + event asset_fallback."""
-    assert BlenderCtl(settings).available() is False  # lingkungan CI tanpa blender
-    factory = ThreeD(settings, events)
+    blender = _dead_blender(settings)
+    assert blender.available() is False  # dipaksa lewat binary mati
+    factory = ThreeD(settings, events, blender=blender)
 
     ref = await factory.generate(
         "crate kayu untuk dungeon", rel_path="workspace/assets/models/prop.glb"
@@ -118,7 +129,9 @@ async def test_fallback_regen_flaky_validate(
         return real_validate(path)
 
     monkeypatch.setattr(validator, "validate", flaky)
-    factory = ThreeD(settings, events, mesh_validator=validator)
+    factory = ThreeD(
+        settings, events, mesh_validator=validator, blender=_dead_blender(settings)
+    )
 
     ref = await factory.generate("barel kayu", rel_path="workspace/assets/models/barel.glb")
 
@@ -227,7 +240,9 @@ async def test_all_jalur_fail_no_client(
     validator.validate = lambda path: {  # type: ignore[method-assign]
         "ok": False, "reasons": ["stub gagal"], "stats": {}
     }
-    factory = ThreeD(settings, events, mesh_validator=validator)
+    factory = ThreeD(
+        settings, events, mesh_validator=validator, blender=_dead_blender(settings)
+    )
 
     with pytest.raises(AssetError) as excinfo:
         await factory.generate("menara", rel_path="workspace/assets/models/menara.glb")

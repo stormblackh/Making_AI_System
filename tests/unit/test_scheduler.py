@@ -94,9 +94,10 @@ async def test_enqueue_ready_only_dependency_free(db, settings, events):
     assert rows[ids["asset_2d"]]["lane"] == "worker_media"
     assert rows[ids["asset_video"]]["runner"] == "local_blender"
     assert rows[ids["integration"]]["lane"] == "control"
-    assert rows[ids["research"]]["priority"] == pytest.approx(2.0)
-    assert rows[ids["integration"]]["priority"] == pytest.approx(5.0)
-    assert sched.priority_for("qa") == pytest.approx(3.0)
+    lanes = settings.queues.lanes  # bobot lane dari SSOT (anti-brittle w6)
+    assert rows[ids["research"]]["priority"] == pytest.approx(lanes["worker_chat"])
+    assert rows[ids["integration"]]["priority"] == pytest.approx(lanes["control"])
+    assert sched.priority_for("qa") == pytest.approx(lanes["critic"])
     assert sched.depth() == {"control": 1, "worker_chat": 1, "worker_media": 2}
 
     # Pemanggilan kedua idempoten: tidak ada baris antrean ganda.
@@ -178,26 +179,28 @@ async def test_aging_tick_bumps_priority_of_old_rows(db, settings, events):
     clock = FakeClock()
     sched = Scheduler(settings, db, events, clock=clock)
     assert sched.enqueue_ready(mission) == [node]
+    lane_w = settings.queues.lanes["worker_chat"]
+    aging = settings.queues.aging_per_10min
     base = db.query_one("SELECT priority FROM task_queue WHERE node_id=?", (node,))
-    assert base["priority"] == pytest.approx(2.0)
+    assert base["priority"] == pytest.approx(lane_w)
 
     # Baris "menua": enqueued_at mundur 20 menit (via db.execute) + clock maju 10 menit.
     past = iso_of(parse_iso(now_iso()) - timedelta(minutes=20))
     db.execute("UPDATE task_queue SET enqueued_at=? WHERE node_id=?", (past, node))
     clock.advance(600.0)
 
-    # Umur efektif ~30 menit -> bonus ~0.1 * 3 di atas bobot lane 2.0.
+    # Umur efektif ~30 menit -> bonus aging * 3 di atas bobot lane (SSOT).
     assert sched.aging_tick() == 1
     row = db.query_one("SELECT priority FROM task_queue WHERE node_id=?", (node,))
-    assert row["priority"] == pytest.approx(2.3, abs=0.05)
+    assert row["priority"] == pytest.approx(lane_w + aging * 3, abs=0.05)
 
     # Tick kedua tanpa waktu bergerak: delta 0 -> tidak ada bump (anti akumulasi ganda).
     assert sched.aging_tick() == 0
     row = db.query_one("SELECT priority FROM task_queue WHERE node_id=?", (node,))
-    assert row["priority"] == pytest.approx(2.3, abs=0.05)
+    assert row["priority"] == pytest.approx(lane_w + aging * 3, abs=0.05)
 
     # Clock maju 10 menit lagi: total bonus ~0.4 -> hanya delta ~0.1 yang dibump.
     clock.advance(600.0)
     assert sched.aging_tick() == 1
     row = db.query_one("SELECT priority FROM task_queue WHERE node_id=?", (node,))
-    assert row["priority"] == pytest.approx(2.4, abs=0.05)
+    assert row["priority"] == pytest.approx(lane_w + aging * 4, abs=0.05)

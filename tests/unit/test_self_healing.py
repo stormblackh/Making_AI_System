@@ -82,7 +82,7 @@ async def test_handle_failure_requeue_repair_pass(db, settings, events):
     qrow = db.query_one("SELECT * FROM task_queue WHERE node_id=?", (node_id,))
     assert qrow is not None
     assert qrow["lane"] == "worker_chat"
-    assert qrow["priority"] == pytest.approx(2.0)
+    assert qrow["priority"] == pytest.approx(settings.queues.lanes["worker_chat"])
     # Baris retries tercatat dengan reason kode E- dan action terpilih.
     retries = db.query_all("SELECT * FROM retries WHERE task_id=?", (node_id,))
     assert len(retries) == 1
