@@ -1,3 +1,26 @@
+## w7 — Control Center: app desktop Linux native (29 Des 2026)
+
+### App desktop sungguhan (ala Antigravity/OpenCode UX)
+- **`mais ui`**: server UI lokal stdlib asyncio (pola `prometheus_client` — TANPA dependensi baru) + peluncur jendela app `ui/app_window.py` (chromium `--app`, `--class=mais-control-center`; fallback browser) — terasa aplikasi native, bukan "buka website".
+- **Pasang ke menu Linux**: `python -m scripts.install_desktop_app` menulis `.desktop` + ikon ke `~/.local/share/` (muncul di GNOME/KDE launcher); `--uninstall` untuk lepas.
+- **SPA vanilla** (`ui/static/`, ~65 KB, tanpa framework/CDN): tema gelap, 6 tab (Ringkasan/Misi/Event/Model Mesh/Artifact/Sistem), sparkline canvas, palet perintah **Ctrl-K**, navigasi keyboard **1-6/N/R**, drawer detail node, toast, badge status, responsif sidebar mini.
+
+### Fitur inti
+- **SSE live** (`/api/events/stream`): event baru mengalir tanpa refresh (keepalive ping, reconnect backoff, jeda saat hover/tombol).
+- **REST read-only**: `/api/status /api/missions /api/mission/<id> /api/events /api/models /api/artifacts /api/config /healthz`; file artifact disajikan lewat **PathJail penuh** (secret/traversal → 404).
+- **Misi baru dari form** → subprocess `mais plan` + `mais run latest` (guardrail input + backpressure TETAP jalur produksi — UI bukan pintu belakang); event `ui_mission_submitted/finished/failed`.
+- **DAG interaktif** (`dag.js`): layout berlapis topologis, edge selesai hijau, klik node → drawer detail (kriteria, dependen, percobaan).
+- Ringkasan sistem: chain model + kebijakan ensemble + guardrails dari SSOT — **tanpa sekali pun nilai API key keluar server**.
+
+### Keamanan by-design
+- Bind SELALU loopback (SSOT `ui.host`); body POST dibatasi `max_body_bytes`; goal dibatasi `goal_max_chars`; `ui.enabled=false` → 503.
+- `api_data.py` murni read-only (UI tidak pernah menulis state DB).
+
+### Angka
+- **538 test hijau (100% offline)** (+21: rute API/static/POST/SSE socket e2e, PathJail artifact, installer desktop, argv subprocess, app window); ruff 0 error; mypy 0 error di **124 file source** (+`ui/api_data.py` `ui/control_center.py` `ui/app_window.py` `scripts/install_desktop_app.py` `scripts/seed_demo_ui.py`).
+
+---
+
 ## w6.2 — Hardening: eskalasi adaptif + konsensus visual + slug guard terverifikasi (29 Des 2026)
 
 ### Eskalasi adaptif (retry = lebih banyak compute)
