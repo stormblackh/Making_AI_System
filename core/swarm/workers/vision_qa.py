@@ -5,7 +5,7 @@ Alur run_task (ARCHITECTURE §6.6/§9.4 "Inspeksi visual 4 sudut", SCHEMAS §7):
   2. kumpulkan render PNG misi ini (maks jumlah sudut render dari
      ``settings.verification.asset_3d.render.angles``) -> path absolut via
      ``core.paths.resolve_read`` -> data URI base64;
-  3. BILA ADA gambar: kirim sekali panggil VLM multimodal — messages content
+  3. BILA ADA gambar: kirim sekali panggilan VLM multimodal — messages content
      list [{type:text, rubrik}, {type:image_url, data URI} per gambar] lewat
      ``StructuredOutput(ctx.engine, ctx.settings)`` dengan chain
      ``settings.models.vision`` + lane "critic". StructuredOutput memanggil
@@ -35,6 +35,7 @@ from pydantic import BaseModel
 import core.paths as paths
 from core.contracts import TaskAssign, TaskResult
 from core.nimmesh import AllModelsFailed
+from core.nimmesh.ensembles import self_consistency
 from core.paths import PathViolation
 from core.structured_output import StructuredOutput, StructuredOutputError
 from core.swarm.worker_base import BaseWorker, WorkerContext
@@ -176,6 +177,28 @@ class VisionQaWorker(BaseWorker):
         messages: list[dict[str, Any]] = [{"role": "user", "content": content}]
         chain = list(getattr(self.ctx.settings.models, _VISION_CHAIN_ROLE))
         structured = StructuredOutput(self.ctx.engine, self.ctx.settings)
+        # w6.2: misi hard/critical -> skor rubrik VLM via self-consistency
+        # (mayoritas hash kanonik) — penilaian visual konsisten lintas sampel
+        # jauh lebih tahan halusinasi VLM tunggal. Skema kecil: biaya terkendali.
+        policy = await self.ensemble_policy(mission_id, task.attempt)
+        n_raw = policy.get("n_samples", 1)
+        n_samples = n_raw if isinstance(n_raw, int) else 1
+        if n_samples > 1:
+            value, votes, _valid = await self_consistency(
+                structured,
+                VisionScores,
+                messages,
+                chain=chain,
+                n=n_samples,
+                lane="critic",
+                max_tokens=2048,
+            )
+            await self.ctx.events.alog(
+                "vision_consensus",
+                "info",
+                {"node_id": task.node_id, "votes": votes, "n": n_samples},
+            )
+            return dict(value.scores), value.notes
         result = await structured.generate(
             VisionScores,
             messages,

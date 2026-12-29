@@ -9,7 +9,7 @@ Alur run_task:
      -> E-SW-03 + event ``path_violation`` (severity security);
   3. tulis file via PathJail (atomik);
   4. sandbox menjalankan pytest sungguhan: runner
-     ``import pytest, sys\\nsys.exit(pytest.main(["-q", "../<test>", ...]))``
+     ``import pytest, sys\nsys.exit(pytest.main(["-q", "../<test>", ...]))``
      (cwd anak sandbox adalah subdirektori sbx_<uid> di bawah workdir, sehingga
      file test dirujuk relatif satu tingkat ke atas). Plugin autoload pytest
      dimatikan di runner: plugin entry-point pihak-ketiga membuat thread yang
@@ -27,6 +27,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+from pathlib import Path
+from shutil import rmtree
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -72,6 +75,22 @@ class PlanPathError(ValueError):
     """Path file hasil model tidak sah (absolut/traversal) — protokol E-SW-03."""
 
 
+def _clear_stale_pycache(base_dir: Path) -> None:
+    """Hapus seluruh ``__pycache__`` di bawah direktori kerja node.
+
+    Aman bila direktori belum ada (ronde pertama); kesalahan pembersihan
+    (mis. izin) hanya di-log — tidak boleh menggugurkan penulisan kode.
+    """
+    if not base_dir.is_dir():
+        return
+    try:
+        for cache_dir in base_dir.rglob("__pycache__"):
+            if cache_dir.is_dir():
+                rmtree(cache_dir, ignore_errors=True)  # noqa: PERF105
+    except OSError as exc:  # pragma: no cover — best effort
+        logger.warning("pembersihan __pycache__ gagal (diabaikan): %s", exc)
+
+
 def _validate_rel_path(path: str) -> None:
     """Tolak path absolut / traversal SEBELUM ada file yang ditulis (E-SW-03)."""
     if not path:
@@ -91,12 +110,18 @@ def _pytest_runner(test_paths: list[str]) -> str:
     PYTEST_DISABLE_PLUGIN_AUTOLOAD wajib: plugin entry-point pihak-ketiga
     membuat thread dan langsung SIGABRT under RLIMIT_NPROC=max_procs
     (E-LOC-05); verifikasi hanya butuh pytest inti.
+    sys.dont_write_bytecode wajib (w6): ronde reflexion menulis ulang file
+    dengan ukuran sama dalam detik yang sama — __pycache__ basi membuat
+    validator menjalankan bytecode LAMA (mtime+size identik = cache dianggap
+    valid). Tanpa ini, reflexion bisa "gagal forever" padahal kode sudah benar.
     """
     args = ", ".join(json.dumps(f"../{p}") for p in test_paths)
     return (
         "import os\n"
         'os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"\n'
-        "import pytest, sys\n"
+        "import sys\n"
+        "sys.dont_write_bytecode = True\n"
+        "import pytest\n"
         f'sys.exit(pytest.main(["-q", {args}]))'
     )
 
@@ -131,6 +156,72 @@ class CoderWorker(BaseWorker):
         )
         return str(row["mission_id"]) if row is not None else None
 
+    def _candidate_chains(self, n_candidates: int) -> list[list[str]]:
+        """Chain kandidat best-of-N: chain worker ini + chain role coder (dedup).
+
+        n_candidates <= 1 -> hanya chain utama (perilaku pra-w6).
+        """
+        primary = self.chain()
+        if n_candidates <= 1:
+            return [primary]
+        chains = [primary]
+        for chain in (self.ctx.settings.models.coder, self.ctx.settings.models.worker):
+            if chain and chain not in chains:
+                chains.append(chain)
+        return chains
+
+    async def _generate_plan(
+        self,
+        task: TaskAssign,
+        mission_id: str | None,
+        gate: StructuredOutput,
+        feedback: str | None,
+        chain: list[str] | None = None,
+    ) -> tuple[CodePlan, Any]:
+        """Satu ronde perencanaan kode (awal atau reflexion w6 dengan feedback)."""
+        user_prompt = self._task_prompt(task)
+        if feedback:
+            user_prompt = f"{feedback}\n\n{user_prompt}"
+        result = await gate.generate(
+            CodePlan,
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Kamu worker coder MAIS. Tulis kode implementasi DAN test "
+                        "pytest sesuai acceptance. Semua path WAJIB relatif "
+                        "terhadap direktori kerja node (tanpa leading '/' dan "
+                        "tanpa '..'). Test wajib mengimpor modul yang diuji dan "
+                        "assert deterministik; test_files tidak boleh kosong."
+                    ),
+                },
+                {"role": "user", "content": user_prompt},
+            ],
+            chain=chain if chain is not None else self.chain(),
+            lane="worker_chat",
+            mission_id=mission_id,
+            max_tokens=MAX_OUTPUT_TOKENS,
+        )
+        return result.value, result
+
+    @staticmethod
+    def _write_files(base_rel: str, all_files: list[CodeFile]) -> list[str]:
+        """Tulis semua file rencana via PathJail (atomik); return daftar rel.
+
+        w6: bersihkan ``__pycache__`` di bawah base_rel sebelum eksekusi —
+        bytecode ronde sebelumnya tidak boleh dipakai ulang oleh validator
+        saat file ditulis ulang dengan ukuran sama dalam detik yang sama
+        (invalidasi pyc berbasis mtime+size; lihat _pytest_runner).
+        """
+        written: list[str] = []
+        for code_file in all_files:
+            rel = f"{base_rel}/{code_file.path}"
+            target = paths.resolve_write(rel)
+            paths.atomic_write_text(target, code_file.content)
+            written.append(rel)
+        _clear_stale_pycache(paths.resolve_read(base_rel))
+        return written
+
     async def run_task(self, task: TaskAssign) -> TaskResult:
         """Bungkus eksekusi: exception apa pun -> TaskResult(ok=False) E-XXX."""
         try:
@@ -153,54 +244,79 @@ class CoderWorker(BaseWorker):
     async def _run(self, task: TaskAssign) -> TaskResult:
         mission_id = await self._mission_id(task.node_id)
         gate = StructuredOutput(self.ctx.engine, self.ctx.settings)
-        result = await gate.generate(
-            CodePlan,
-            [
-                {
-                    "role": "system",
-                    "content": (
-                        "Kamu worker coder MAIS. Tulis kode implementasi DAN test "
-                        "pytest sesuai acceptance. Semua path WAJIB relatif "
-                        "terhadap direktori kerja node (tanpa leading '/' dan "
-                        "tanpa '..'). Test wajib mengimpor modul yang diuji dan "
-                        "assert deterministik; test_files tidak boleh kosong."
-                    ),
-                },
-                {"role": "user", "content": self._task_prompt(task)},
-            ],
-            chain=self.chain(),
-            lane="worker_chat",
-            mission_id=mission_id,
-            max_tokens=MAX_OUTPUT_TOKENS,
-        )
-        plan: CodePlan = result.value
-        if not plan.test_files:
-            return _fail(
-                task, "E-API-03", "CodePlan tanpa test_files tidak dapat diverifikasi"
-            )
-
         base_rel = f"{self.ctx.settings.paths.workspace}code/{task.node_id}"
-        all_files = [*plan.files, *plan.test_files]
-        for code_file in all_files:
-            _validate_rel_path(code_file.path)
-
-        written: list[str] = []
-        for code_file in all_files:
-            rel = f"{base_rel}/{code_file.path}"
-            target = paths.resolve_write(rel)
-            paths.atomic_write_text(target, code_file.content)
-            written.append(rel)
-
-        runner_code = _pytest_runner([f.path for f in plan.test_files])
-        sbx = await self.ctx.sandbox.run_code(
-            runner_code,
-            workdir_rel=base_rel,
-            cpu_s=int(self.ctx.settings.verification.sandbox.max_cpu_s),
+        # w6 reflexion: ronde kritik-diri in-worker SEBELUM requeue pool
+        # (hemat siklus scheduler; feedback loop E-LOC-02 -> prior_verdicts
+        # pool tetap menjadi fallback terakhir bila reflexion habis).
+        reflexion_budget = int(
+            self.ctx.settings.ensembles.coder_reflexion_passes
+            if self.ctx.settings.ensembles.enabled
+            else 0
         )
-        if sbx.blocked_reason is not None or sbx.exit_code != 0:
-            detail = sbx.blocked_reason or f"exit {sbx.exit_code}"
-            tail = f"{sbx.stdout_tail}\n{sbx.stderr_tail}".strip()
-            return _fail(task, "E-LOC-02", f"sandbox {detail}\n{tail}")
+        # w6.1 best-of-N: misi hard/critical -> tiap ronde menghasilkan
+        # hingga n_samples rencana dari MODEL BERBEDA (berurutan, ramah RPM);
+        # sandbox pytest adalah JURI NYATA (verifikasi gratis lokal) — rencana
+        # pertama yang lulus menang.
+        policy = await self.ensemble_policy(mission_id, task.attempt)
+        n_raw = policy.get("n_samples", 1)
+        n_candidates = n_raw if isinstance(n_raw, int) else 1
+        feedback: str | None = None
+        plan: CodePlan | None = None
+        result: Any | None = None
+        written: list[str] = []
+        while True:
+            details: list[str] = []
+            passed = False
+            for chain in self._candidate_chains(n_candidates)[:n_candidates]:
+                plan, result = await self._generate_plan(task, mission_id, gate, feedback, chain)
+                if not plan.test_files:
+                    continue  # kandidat tanpa test -> coba kandidat berikutnya
+                try:
+                    all_files = [*plan.files, *plan.test_files]
+                    for code_file in all_files:
+                        _validate_rel_path(code_file.path)
+                except PlanPathError:
+                    raise  # E-SW-03: tangkap wrapper run_task (serius)
+                written = self._write_files(base_rel, all_files)
+                runner_code = _pytest_runner([f.path for f in plan.test_files])
+                sbx = await self.ctx.sandbox.run_code(
+                    runner_code,
+                    workdir_rel=base_rel,
+                    cpu_s=int(self.ctx.settings.verification.sandbox.max_cpu_s),
+                )
+                if sbx.blocked_reason is None and sbx.exit_code == 0:
+                    passed = True
+                    break  # kandidat ini lulus -> jadikan hasil ronde
+                detail = sbx.blocked_reason or f"exit {sbx.exit_code}"
+                tail = (
+                    f"{sbx.stdout_tail}\n{sbx.stderr_tail}".strip()
+                   [:FAIL_OUTPUT_MAX_CHARS]
+                )
+                details.append(f"sandbox {detail}\n{tail}")
+            if passed:
+                break  # lulus -> lanjut artefak
+            if not details:
+                # seluruh kandidat tanpa test_files -> E-API-03 (tidak terverifikasi)
+                return _fail(
+                    task, "E-API-03", "CodePlan tanpa test_files tidak dapat diverifikasi"
+                )
+            # semua kandidat gagal -> reflexion dengan gabungan kegagalan
+            if reflexion_budget <= 0:
+                return _fail(task, "E-LOC-02", "\n---\n".join(details))
+            reflexion_budget -= 1
+            await self.ctx.events.alog(
+                "coder_reflexion",
+                "info",
+                {"node_id": task.node_id, "detail": details[-1][:200]},
+            )
+            feedback = (
+                "PERCOBAAN SEBELUMNYA GAGAL di sandbox pytest.\n"
+                f"Hasil terakhir: {details[-1]}\n\n"
+                "Kritik diri dulu: temukan akar masalahnya (bug logika? import "
+                "salah? asumsi test salah?), lalu tulis versi KORREKSI lengkap — "
+                "file yang sama ditulis ulang utuh, jangan patch parsial."
+            )
+        assert plan is not None and result is not None
 
         refs = [
             self.artifact_ref(
