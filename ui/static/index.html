@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>MAIS Control Center</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="app">
+
+  <aside id="sidebar">
+    <div class="brand">
+      <svg class="brand-logo" viewBox="0 0 32 32" aria-hidden="true">
+        <defs>
+          <linearGradient id="bg-logo" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#a78bfa"/>
+          </linearGradient>
+        </defs>
+        <path d="M16 2 29 9v14L16 30 3 23V9z" fill="none" stroke="url(#bg-logo)" stroke-width="2.4"/>
+        <circle cx="16" cy="16" r="3.2" fill="#22d3ee"/>
+        <circle cx="7.5" cy="11" r="1.7" fill="#a78bfa"/>
+        <circle cx="24.5" cy="11" r="1.7" fill="#a78bfa"/>
+        <circle cx="7.5" cy="21" r="1.7" fill="#a78bfa"/>
+        <circle cx="24.5" cy="21" r="1.7" fill="#a78bfa"/>
+        <path d="M16 16 7.5 11M16 16l8.5-5M16 16l-8.5 5M16 16l8.5 5" stroke="#7dd3fc" stroke-width="1"/>
+      </svg>
+      <div class="brand-text"><b>MAIS</b><span>Control Center</span></div>
+    </div>
+
+    <nav id="nav" aria-label="Navigasi utama">
+      <a href="#/overview"  data-view="overview"  title="Ringkasan — tombol 1">
+        <svg viewBox="0 0 24 24"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>
+        <span>Ringkasan</span><kbd>1</kbd>
+      </a>
+      <a href="#/missions" data-view="missions" title="Misi — tombol 2">
+        <svg viewBox="0 0 24 24"><path d="M9 2 7.2 4H4v16h16V4h-3.2L15 2H9zm-1 6a4 4 0 1 1 4.9 3.9L11 20l-2.9-8.1A4 4 0 0 1 8 8z"/></svg>
+        <span>Misi</span><kbd>2</kbd>
+      </a>
+      <a href="#/events"   data-view="events"   title="Event — tombol 3">
+        <svg viewBox="0 0 24 24"><path d="M4 4h16v2H4V4zm0 5h16v2H4V9zm0 5h10v2H4v-2zm0 5h10v2H4v-2zm14.6-2.6 3 3 4-6-1.7-1.1-2.8 4.2-1.9-1.9-1.6 1.8z"/></svg>
+        <span>Event</span><kbd>3</kbd>
+      </a>
+      <a href="#/models"   data-view="models"   title="Model Mesh — tombol 4">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M6.6 6.6l3.2 3.2m4.4 0 3.2-3.2M6.6 17.4l3.2-3.2m4.4 0 3.2 3.2"/></svg>
+        <span>Model Mesh</span><kbd>4</kbd>
+      </a>
+      <a href="#/artifacts" data-view="artifacts" title="Artifact — tombol 5">
+        <svg viewBox="0 0 24 24"><path d="M4 16h16v2H4v-2zm2-4h12l-1.2 2.4h-2L16 14H8l1.2 2.4h-2L6 12zm3-9h6l4 6h-3.4L14 5h-4l-3.6 4H3l4-6z" transform="translate(0 1)"/></svg>
+        <span>Artifact</span><kbd>5</kbd>
+      </a>
+      <a href="#/system"   data-view="system"   title="Sistem — tombol 6">
+        <svg viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm9 4c0 .6-.1 1.1-.2 1.6l2 1.6-2 3.4-2.4-1a7.6 7.6 0 0 1-2.8 1.6l-.4 2.6h-4l-.4-2.6a7.6 7.6 0 0 1-2.8-1.6l-2.4 1-2-3.4 2-1.6a8.6 8.6 0 0 1 0-3.2l-2-1.6 2-3.4 2.4 1a7.6 7.6 0 0 1 2.8-1.6L10.6 2h4l.4 2.6c1 .3 2 .9 2.8 1.6l2.4-1 2 3.4-2 1.6c.1.5.2 1 .2 1.8z"/></svg>
+        <span>Sistem</span><kbd>6</kbd>
+      </a>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div id="conn"><span class="dot"></span><span id="conn-label">menghubungkan…</span></div>
+      <div class="hint">tekan <b>Ctrl K</b> untuk palet perintah</div>
+    </div>
+  </aside>
+
+  <div id="main">
+    <header id="topbar">
+      <h1 id="view-title">Ringkasan</h1>
+      <div id="topbar-right">
+        <button id="palette-btn" class="btn ghost" title="Palet perintah">⌘ K</button>
+        <button id="new-mission-btn" class="btn accent">＋ Misi Baru</button>
+        <span id="clock" class="mono muted"></span>
+      </div>
+    </header>
+
+    <main id="content">
+
+      <!-- ============================== RINGKASAN ============================== -->
+      <section id="view-overview" class="view">
+        <div id="ov-stats" class="stat-grid"></div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Aktivitas per jam</h2><span class="muted small">metrics_hourly · 24 jam</span></div>
+            <div id="ov-spark" class="spark-wrap"><canvas id="ov-canvas"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Antrean &amp; ladder</h2><span class="muted small">lane depth · sentinel</span></div>
+            <div id="ov-queue"></div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Event terakhir</h2><a href="#/events" class="link">semua →</a></div>
+            <div id="ov-events" class="event-mini"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Key pool</h2><span class="muted small">nilai key tidak pernah ditampilkan</span></div>
+            <div id="ov-keys"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== MISI ============================== -->
+      <section id="view-missions" class="view">
+        <div class="card">
+          <div class="card-head">
+            <h2>Daftar misi</h2>
+            <div class="toolbar">
+              <input id="mission-filter" class="input" type="search" placeholder="filter id / goal / status…">
+              <span id="mission-count" class="muted small"></span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="tbl" id="mission-table">
+              <thead><tr>
+                <th>Misi</th><th>Status</th><th>Kompleksitas</th><th>Node</th>
+                <th>Token</th><th>Dibuat</th><th></th>
+              </tr></thead>
+              <tbody id="mission-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== DETAIL MISI ============================== -->
+      <section id="view-mission" class="view">
+        <div id="mission-detail">
+          <div class="detail-top">
+            <button id="back-to-missions" class="btn ghost">← Daftar misi</button>
+            <div id="mission-head"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Graf DAG</h2><span class="muted small">klik node untuk detail</span></div>
+            <div id="mission-dag" class="dag-wrap"></div>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><h2>Node</h2><span id="mission-nodes-count" class="muted small"></span></div>
+              <div class="table-wrap"><table class="tbl" id="mission-nodes">
+                <thead><tr><th>Node</th><th>Tipe</th><th>Status</th><th>Percobaan</th><th>Worker</th><th>Model</th></tr></thead>
+                <tbody id="mission-nodes-tbody"></tbody>
+              </table></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>Panggilan LLM</h2><span class="muted small">terbaru dulu</span></div>
+              <div class="table-wrap"><table class="tbl" id="mission-llm">
+                <thead><tr><th>Model</th><th>Status</th><th>Latensi</th><th>Token</th><th>Waktu</th></tr></thead>
+                <tbody id="mission-llm-tbody"></tbody>
+              </table></div>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><h2>Artifact misi</h2></div>
+              <div id="mission-artifacts" class="artifact-grid"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>Event terkait</h2><span class="muted small">payload menyebut misi ini</span></div>
+              <div id="mission-events" class="event-mini"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== EVENT ============================== -->
+      <section id="view-events" class="view">
+        <div class="card">
+          <div class="card-head">
+            <h2>Aliran event <span id="live-dot" class="live-dot" title="stream SSE aktif"></span></h2>
+            <div class="toolbar">
+              <input id="event-filter" class="input" type="search" placeholder="cari kind / payload…">
+              <select id="event-kind" class="input"><option value="">semua kind</option></select>
+              <select id="event-severity" class="input">
+                <option value="">semua severity</option>
+                <option>info</option><option>warn</option><option>error</option><option>security</option>
+              </select>
+              <button id="event-pause" class="btn ghost" title="jeda aliran (atau hover list)">⏸ jeda</button>
+            </div>
+          </div>
+          <div id="events-list" class="event-list"></div>
+        </div>
+      </section>
+
+      <!-- ============================== MODEL MESH ============================== -->
+      <section id="view-models" class="view">
+        <div class="card">
+          <div class="card-head"><h2>Aktivitas model</h2><span class="muted small">agregasi llm_calls (terbaru 4000 baris)</span></div>
+          <div class="table-wrap"><table class="tbl" id="model-table">
+            <thead><tr><th>Model</th><th>Panggilan</th><th>Error</th><th>p50</th><th>p99</th><th>Token masuk</th><th>Token keluar</th><th>Terakhir</th></tr></thead>
+            <tbody id="model-tbody"></tbody>
+          </table></div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Key pool</h2></div>
+            <div class="table-wrap"><table class="tbl">
+              <thead><tr><th>Key</th><th>Status</th><th>Kapasitas RPM</th><th>429 beruntun</th><th>Terakhir dipakai</th></tr></thead>
+              <tbody id="model-keys-tbody"></tbody>
+            </table></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Circuit breaker</h2><span class="muted small">model_health</span></div>
+            <div class="table-wrap"><table class="tbl">
+              <thead><tr><th>Model</th><th>Breaker</th><th>err 15m</th><th>p95</th></tr></thead>
+              <tbody id="model-health-tbody"></tbody>
+            </table></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== ARTIFACT ============================== -->
+      <section id="view-artifacts" class="view">
+        <div class="card">
+          <div class="card-head">
+            <h2>Artifact</h2>
+            <div class="toolbar">
+              <select id="artifact-kind" class="input"><option value="">semua jenis</option></select>
+              <span id="artifact-count" class="muted small"></span>
+            </div>
+          </div>
+          <div id="artifact-grid" class="artifact-grid"></div>
+        </div>
+      </section>
+
+      <!-- ============================== SISTEM ============================== -->
+      <section id="view-system" class="view">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Chain model (SSOT)</h2><span class="muted small">config/swarm_config.yaml</span></div>
+            <div id="sys-chains" class="chain-list"></div>
+          </div>
+          <div>
+            <div class="card">
+              <div class="card-head"><h2>Ensemble &amp; guardrails</h2></div>
+              <div id="sys-flags" class="flag-grid"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>Observability</h2></div>
+              <div id="sys-obs" class="obs-list"></div>
+            </div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>State DB</h2><span class="muted small">ukuran file (+WAL/SHM)</span></div>
+            <div id="sys-db"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Terminal &amp; app</h2></div>
+            <div id="sys-term" class="term-help"></div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<!-- drawer detail node -->
+<aside id="drawer" class="hidden" aria-label="Detail node">
+  <div class="drawer-head">
+    <h3 id="drawer-title">Node</h3>
+    <button id="drawer-close" class="btn ghost" title="tutup (Esc)">✕</button>
+  </div>
+  <div id="drawer-body" class="drawer-body"></div>
+</aside>
+
+<!-- modal misi baru -->
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="modal-title">Misi baru</h3>
+      <button id="modal-close" class="btn ghost">✕</button>
+    </div>
+    <p class="muted small">
+      Teks dikirim ke <code>mais plan</code> (guardrail input + backpressure tetap berlaku),
+      lalu <code>mais run latest</code> — progres mengalir ke tab Event.
+    </p>
+    <textarea id="modal-goal" class="input" rows="5" maxlength="2000"
+      placeholder="mis. buat CLI pengubah CSV menjadi grafik PNG + unit test"></textarea>
+    <div class="modal-foot">
+      <span id="modal-err" class="err"></span>
+      <button id="modal-cancel" class="btn ghost">Batal</button>
+      <button id="modal-submit" class="btn accent">Kirim misi ⏎</button>
+    </div>
+  </div>
+</div>
+
+<!-- palet perintah -->
+<div id="palette" class="modal hidden" role="dialog" aria-label="Palet perintah">
+  <div class="palette-card">
+    <input id="palette-input" class="input" type="text" placeholder="ketik perintah… (navigasi, misi baru, refresh)" autocomplete="off">
+    <div id="palette-list"></div>
+  </div>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+
+<script src="/dag.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
