@@ -87,7 +87,6 @@ def insert_artifact(db: Database, mission_id: str) -> None:
          "beef", 2048, None, now_iso()),
     )
 
-
 # --------------------------------------------------------------- metrik jam
 
 async def test_hour_tick_records_metrics_and_summary(
@@ -221,13 +220,15 @@ async def test_backup_created_and_old_purged(
     assert backup_dir == tmp_root / "state" / "backups"
     old = backup_dir / "mais-20200101T000000.db"
     old.write_bytes(b"backup tua")
-    ten_days_ago = time.time() - 10 * 86400
-    os.utime(old, (ten_days_ago, ten_days_ago))
+    # umur backup melewati keep_days SSOT (bukan angka hardcode — anti-brittle w6)
+    old_days = settings.endurance.backup.keep_days + 3
+    old_ts = time.time() - old_days * 86400
+    os.utime(old, (old_ts, old_ts))
 
     mon = EnduranceMonitor(settings, db, events)
     summary = await mon.hour_tick()
 
-    assert not old.exists(), "backup berumur 10 hari (> keep_days 7) harus terpurge"
+    assert not old.exists(), f"backup berumur {old_days} hari (> keep_days SSOT) harus terpurge"
     fresh = Path(summary["backup_path"])
     assert fresh.is_file()
     assert fresh.parent == backup_dir

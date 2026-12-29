@@ -262,7 +262,9 @@ async def test_vote_llm_failure_falls_back_to_first(make_nim, fast_gap) -> None:
     assert picked is candidates[0]
     assert critique == DEFAULT_CRITIQUE
     per_call = fast_gap.nim.limits.structured_repair_attempts + 1
-    assert state["calls"] == 3 + per_call
+    # w6: multi-judge — tiap hakim menguras per_call panggilan repair yang sama.
+    judges = fast_gap.ensembles.vote_judges if fast_gap.ensembles.enabled else 1
+    assert state["calls"] == 3 + judges * per_call
 
 
 async def test_vote_empty_candidates_raises(settings: Settings) -> None:
@@ -270,3 +272,93 @@ async def test_vote_empty_candidates_raises(settings: Settings) -> None:
     got = GotDecompose(settings, None)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="tidak ada kandidat"):
         await got.vote([], make_spec())
+
+
+# ---------------------------------------------------------------- w6 ensembles
+# Cross-model GoT: cabang memakai model BERBEDA; multi-judge vote: mayoritas.
+
+
+async def test_decompose_cross_model_pakai_chain_berbeda(make_nim, fast_gap) -> None:
+    """w6: tiap cabang GoT mengirim ke model chain BERBEDA (diversitas model)."""
+    fast_gap.ensembles.enabled = True
+    fast_gap.ensembles.got_cross_model = True
+    fast_gap.ensembles.vote_judges = 1  # vote tetap single di test ini
+    plan = fenced(got_plan_json())
+    handler, state = seq_handler([plan, plan, plan])
+    engine = make_nim(handler)
+    got = GotDecompose(fast_gap, StructuredOutput(engine, fast_gap))
+
+    candidates = await got.decompose(make_spec())
+    assert len(candidates) == 3
+    # Model request per cabang: orchestrator -> coder -> worker (SSOT chains).
+    models = [req["model"] for req in state["requests"]]
+    assert models == [
+        fast_gap.models.orchestrator[0],
+        fast_gap.models.coder[0],
+        fast_gap.models.worker[0],
+    ]
+
+
+async def test_vote_multi_judge_mayoritas(make_nim, fast_gap) -> None:
+    """w6: 3 hakim (chain beda) memilih berbeda -> mayoritas menang, seri -> terkecil."""
+    fast_gap.ensembles.enabled = True
+    fast_gap.ensembles.got_cross_model = False  # decompose seragam agar seq mudah
+    fast_gap.ensembles.vote_judges = 3
+    plan = fenced(got_plan_json())
+    votes = [
+        fenced({"chosen_index": 2, "critique": "hakim A"}),
+        fenced({"chosen_index": 2, "critique": "hakim B"}),
+        fenced({"chosen_index": 0, "critique": "hakim C (minoritas)"}),
+    ]
+    handler, state = seq_handler([plan, plan, plan, *votes])
+    engine = make_nim(handler)
+    got = GotDecompose(fast_gap, StructuredOutput(engine, fast_gap))
+
+    candidates = await got.decompose(make_spec())
+    picked, critique = await got.vote(candidates, make_spec())
+    assert picked is candidates[2]  # mayoritas 2-1
+    assert critique == "hakim A"  # critique hakim pertama yang memilih pemenang
+    # 3 hakim memakai chain beda: orchestrator, critic_code, summarizer.
+    vote_models = [req["model"] for req in state["requests"][3:]]
+    assert vote_models == [
+        fast_gap.models.orchestrator[0],
+        fast_gap.models.critic_code[0],
+        fast_gap.models.summarizer[0],
+    ]
+
+
+async def test_vote_multi_judge_seri_index_terkecil(make_nim, fast_gap) -> None:
+    """w6: seri suara antara hakim -> kandidat index terkecil (deterministik)."""
+    fast_gap.ensembles.enabled = True
+    fast_gap.ensembles.got_cross_model = False
+    fast_gap.ensembles.vote_judges = 2
+    plan = fenced(got_plan_json())
+    votes = [
+        fenced({"chosen_index": 1, "critique": "hakim A pilih 1"}),
+        fenced({"chosen_index": 2, "critique": "hakim B pilih 2"}),
+    ]
+    handler, _state = seq_handler([plan, plan, plan, *votes])
+    engine = make_nim(handler)
+    got = GotDecompose(fast_gap, StructuredOutput(engine, fast_gap))
+
+    candidates = await got.decompose(make_spec())
+    picked, critique = await got.vote(candidates, make_spec())
+    assert picked is candidates[1]  # seri 1-1 -> index terkecil
+    assert critique == "hakim A pilih 1"
+
+
+async def test_ensembles_off_perilaku_klasik(make_nim, fast_gap) -> None:
+    """Gate OFF: seluruh cabang + vote memakai chain orchestrator tunggal."""
+    fast_gap.ensembles.enabled = False
+    plan = fenced(got_plan_json())
+    vote = fenced({"chosen_index": 0, "critique": "klasik"})
+    handler, state = seq_handler([plan, plan, plan, vote])
+    engine = make_nim(handler)
+    got = GotDecompose(fast_gap, StructuredOutput(engine, fast_gap))
+
+    candidates = await got.decompose(make_spec())
+    picked, critique = await got.vote(candidates, make_spec())
+    assert picked is candidates[0]
+    assert critique == "klasik"
+    models = [req["model"] for req in state["requests"]]
+    assert models == [fast_gap.models.orchestrator[0]] * 4
