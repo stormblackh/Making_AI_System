@@ -149,7 +149,7 @@ async function primeEvents() {
     state.lastEventId = rows.length ? rows[0].id : "";
     rows.forEach((r) => r.kind && state.eventKinds.add(r.kind));
     refreshKindOptions();
-    renderEvents();
+    renderEvents(true);
   } catch { /* DB kosong/belum siap */ }
 }
 
@@ -179,7 +179,7 @@ function switchView(view) {
   if (view === "models") refreshModels();
   if (view === "artifacts") refreshArtifacts();
   if (view === "system") refreshSystem();
-  if (view === "events") renderEvents();
+  if (view === "events") renderEvents(true);
 }
 
 function route() {
@@ -229,7 +229,7 @@ function renderOverview(st) {
   ];
   $("#ov-stats").innerHTML = cards.map((c) => `
     <div class="stat ${c.cls}">
-      <div class="label">${escapeHtml(c.value && c.label)}</div>
+      <div class="label">${c.label}</div>
       <div class="value">${escapeHtml(c.value)}</div>
       <div class="sub">${escapeHtml(c.sub)}</div>
     </div>`).join("");
