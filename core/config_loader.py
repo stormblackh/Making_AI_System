@@ -129,7 +129,12 @@ class EdgeTtsCfg(BaseModel):
 
 
 class ModelsCfg(BaseModel):
-    """Registry chain model per role — indeks 0 = primary, sisanya fallback."""
+    """Registry chain model per role — indeks 0 = primary, sisanya fallback.
+
+    ``model_params`` (w6): parameter payload per-model — digabung ke request
+    chat (mis. ``chat_template_kwargs`` untuk mode thinking Ultra, ``reasoning_budget``
+    untuk model reasoning). Kunci ``max_tokens_cap`` memotong max_tokens pemanggil.
+    """
 
     orchestrator: list[str]
     worker: list[str]
@@ -144,6 +149,7 @@ class ModelsCfg(BaseModel):
     asset_video: list[str]
     asset_audio: list[str]
     pollinations_params: dict[str, PollinationsParams] = Field(default_factory=dict)
+    model_params: dict[str, dict[str, Any]] = Field(default_factory=dict)
     blender: BlenderCfg = Field(default_factory=BlenderCfg)
     edge_tts: EdgeTtsCfg = Field(default_factory=EdgeTtsCfg)
 
@@ -416,7 +422,7 @@ class GuardrailsCfg(BaseModel):
 
 
 class PrometheusCfg(BaseModel):
-    """Eksposisi /metrics Prometheus (text format v0.0.4, stdlib http)."""
+    """Eksposi /metrics Prometheus (text format v0.0.4, stdlib http)."""
 
     enabled: bool = False
     host: str = "127.0.0.1"
@@ -482,6 +488,31 @@ class MaintenanceCfg(BaseModel):
     max_tasks_per_run: int = 4
 
 
+class EnsemblePolicyEntryCfg(BaseModel):
+    """Kebijakan test-time-compute untuk satu tingkat kompleksitas."""
+
+    n_samples: int = 1
+    debate: bool = False
+    moa: bool = False
+
+
+class EnsemblesCfg(BaseModel):
+    """w6 — lapisan ensemble/test-time-compute (lihat komentar swarm_config.yaml).
+
+    Tujuan: kualitas agregat swarm model gratis mendekati model frontier
+    tunggal lewat diversitas model + voting + MoA + reflexion + routing
+    kompleksitas. Semua fitur OFF -> perilaku identik pra-w6 (aman mundur).
+    """
+
+    enabled: bool = False
+    got_cross_model: bool = False
+    vote_judges: int = 1
+    coder_reflexion_passes: int = 0
+    moa_enabled: bool = False
+    complexity_gate: bool = False
+    policy: dict[str, EnsemblePolicyEntryCfg] = Field(default_factory=dict)
+
+
 class PathsCfg(BaseModel):
     workspace: str = "workspace/"
     state_db: str = "state/mais.db"
@@ -516,6 +547,7 @@ class Settings(BaseModel):
     bulkhead: BulkheadCfg = Field(default_factory=BulkheadCfg)
     backpressure: BackpressureCfg = Field(default_factory=BackpressureCfg)
     maintenance: MaintenanceCfg = Field(default_factory=MaintenanceCfg)
+    ensembles: EnsemblesCfg = Field(default_factory=EnsemblesCfg)
 
     root: Path = Field(exclude=True, default_factory=project_root)
 

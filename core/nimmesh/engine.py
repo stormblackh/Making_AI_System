@@ -68,6 +68,7 @@ class ChatResult(BaseModel):
     key_idx: int = 0
     model: str = ""
     partial: bool = False
+    reasoning: str = ""  # w6: delta.reasoning_content model thinking (Ultra/Omni)
 
 
 class AllModelsFailed(Exception):
@@ -187,16 +188,30 @@ class NimEngine:
     async def _call_once(
         self, req: ChatRequest, model: str, idx: int, max_tok: int, attempt: int
     ) -> tuple[str, ChatResult | None]:
-        """Satu percobaan HTTP; hasil diklasifikasi + tercatat di llm_calls."""
+        """Satu percobaan HTTP; hasil diklasifikasi + tercatat di llm_calls.
+
+        w6: parameter per-model (``models.model_params``) digabung ke payload —
+        mis. ``chat_template_kwargs`` (mode thinking Ultra) dan ``reasoning_budget``
+        (model reasoning); ``max_tokens_cap`` memotong max_tok agar tidak melampaui
+        batas output model (400 error).
+        """
         started = now_iso()
         t0 = time.monotonic()
-        payload = {
+        payload: dict[str, Any] = {
             "messages": req.messages,
             "max_tokens": max_tok,
             "temperature": req.temperature,
         }
+        mparams = self.settings.models.model_params.get(model, {})
+        if isinstance(mparams, dict):
+            cap = mparams.get("max_tokens_cap")
+            if isinstance(cap, int) and cap > 0:
+                payload["max_tokens"] = max(MIN_RETRY_TOKENS, min(max_tok, cap))
+            for key, value in mparams.items():
+                if key != "max_tokens_cap":
+                    payload[key] = value
         try:
-            content, finish, usage, status = await chat_completion(
+            content, finish, usage, status, reasoning = await chat_completion(
                 self._client,
                 self.settings.nim.base_urls.chat,
                 self.pool.key(idx),
@@ -226,6 +241,7 @@ class NimEngine:
             content=content, finish_reason=finish,
             prompt_tokens=prompt_tok, output_tokens=output_tok,
             latency_ms=latency, key_idx=idx, model=model, partial=finish is None,
+            reasoning=reasoning,
         )
         # watchdog idle/total terpicu -> finish None -> partial (E-API-02)
         await self._log_call(
