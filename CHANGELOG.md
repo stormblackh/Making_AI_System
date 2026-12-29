@@ -101,7 +101,6 @@ nyata pada akhir gelombang (kalibrasi ulang selalu via pytest, bukan klaim).
 
 **466 test hijau (+1 regresi baru); ruff bersih; `mypy` 0 error di 116 file
 sumber (`core/ tools/ mcp/ ui/ scripts/ assets/`) — deviasi DoD v1.0 (ruff/
-
 mypy/pytest) tertutup penuh.**
 
 ### Diperbaiki
@@ -178,7 +177,7 @@ mypy/pytest) tertutup penuh.**
 - `core/localguard/reswatch.py` — pemantau fd (`check_fds`, anti-spam event).
 - `core/memory/vectors.py` — `stats()/check_bloat()/defrag()` (WAL+VACUUM).
 - Config SSOT: seksi `guardrails/observability/bulkhead/backpressure/maintenance`
-  + `fd_high_watermark` + `bloat_*`; fix typo `on_windown` → `on_windown`.
+  + `fd_high_watermark` + `bloat_*`; fix typo `on_windown` → `on_winddown`.
 - CI GitHub Actions (ruff + pytest 3.11/3.12, offline).
 
 ### Menyusul (butuh kunci API / perangkat / keputusan)
