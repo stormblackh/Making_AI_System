@@ -62,6 +62,10 @@ MISSION_SUMMARY_MAX_CHARS = 500
 MEMORY_HIT_SNIPPET_CHARS = 150
 MEMORY_HIT_QUERY_CHARS = 200
 FILE_REFS_MAX = 5
+# w6.2: cap sampel saat eskalasi adaptif (attempt >= 2) — 40 RPM free tier
+# membuat 4 sampel x 3 chain mulai terasa; di atas ini lebih baik tunggu
+# fallback model / ronde reflexion berikutnya.
+ESCALATION_SAMPLE_CAP = 4
 
 
 class WorkerContext:
@@ -107,7 +111,7 @@ class WorkerContext:
     def embedder(self) -> Embedder:
         """Embedder NIM (fallback hashing otomatis bila engine/gagal embed)."""
         if self._embedder is None:
-            self._embedder = Embedder(self.settings, engine=self.engine)
+            self._embedder = Embedder(self.settings, engine=self.engine, events=self.events)
         return self._embedder
 
     @property
@@ -126,7 +130,7 @@ class WorkerContext:
 
     @property
     def cache(self) -> SemanticCache:
-        """Semantic cache respons LLM (gate ketat 0.98, E-MEM-02)."""
+        """Semantic cache respons LLM (gate SSOT similarity_gate, E-MEM-02)."""
         if self._cache is None:
             self._cache = SemanticCache(self.db, self.embedder, self.settings)
         return self._cache
@@ -211,6 +215,56 @@ class BaseWorker:
         if entry is None:
             return list(self.ctx.settings.models.worker)
         return [entry.primary, *entry.fallback]
+
+    # ------------------------------------------------- w6.1 complexity routing
+
+    async def mission_complexity(self, mission_id: str | None) -> str:
+        """Kompleksitas misi (kolom missions.complexity, migrasi 003).
+
+        NULL / baris tak ada / gate off -> "medium" (kebijakan menengah) —
+        routing kompleksitas tidak pernah menggugurkan worker.
+        """
+        if mission_id is None:
+            return "medium"
+        try:
+            row = await self.ctx.db.aquery_one(
+                "SELECT complexity FROM missions WHERE id=?", (mission_id,)
+            )
+        except Exception:  # noqa: BLE001 — kolom lama/tanpa migrasi -> default
+            return "medium"
+        if row is None:
+            return "medium"
+        value = str(row["complexity"] or "medium")
+        return value if value in ("easy", "medium", "hard", "critical") else "medium"
+
+    async def ensemble_policy(
+        self, mission_id: str | None, attempt: int = 1
+    ) -> dict[str, object]:
+        """Kebijakan test-time-compute untuk misi ini (n_samples/debate/moa).
+
+        Gate ``ensembles`` OFF -> kebijakan minimal (perilaku pra-w6).
+
+        w6.2 eskalasi adaptif: node yang SUDAH gagal sekali (attempt >= 2)
+        mendapat lebih banyak compute saat dicoba ulang — attempt-2: +1
+        sampel, attempt-3: +2 sampel (cap ESCALATION_SAMPLE_CAP). Kegagalan
+        adalah sinyal bahwa jawaban mudah tidak cukup; retry dengan compute
+        sama cenderung gagal lagi (pelajaran Reflexion).
+        """
+        from core.nimmesh.ensembles import policy_for
+
+        if not self.ctx.settings.ensembles.enabled:
+            return {"n_samples": 1, "debate": False, "moa": False}
+        policy = policy_for(self.ctx.settings, await self.mission_complexity(mission_id))
+        if attempt > 1:
+            base_n = int(policy.get("n_samples", 1))
+            bumped = min(ESCALATION_SAMPLE_CAP, base_n + attempt - 1)
+            policy = {**policy, "n_samples": bumped}
+            await self.ctx.events.alog(
+                "ensemble_escalated",
+                "info",
+                {"node": self.agent_id, "attempt": attempt, "n_samples": bumped},
+            )
+        return policy
 
     # ------------------------------------------------------------- panggilan LLM
 

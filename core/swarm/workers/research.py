@@ -30,6 +30,7 @@ from core.contracts import (
     TaskResult,
 )
 from core.nimmesh import AllModelsFailed
+from core.nimmesh.ensembles import mixture_of_agents_structured
 from core.structured_output import StructuredOutput, StructuredOutputError
 from core.swarm.worker_base import BaseWorker, WorkerContext
 
@@ -103,27 +104,53 @@ class ResearchWorker(BaseWorker):
     async def _run(self, task: TaskAssign) -> TaskResult:
         mission_id = await self._mission_id(task.node_id)
         gate = StructuredOutput(self.ctx.engine, self.ctx.settings)
-        result = await gate.generate(
-            ResearchReport,
-            [
-                {
-                    "role": "system",
-                    "content": (
-                        "Kamu worker riset teknis MAIS. Tulis laporan riset ringkas "
-                        "dalam markdown, langsung ke inti, tanpa basa-basi. Setiap "
-                        "klaim penting WAJIB masuk daftar claims dengan format "
-                        '{"text": str, "url": str|null, "verified": bool} '
-                        "(url boleh null bila tidak ada sumber)."
-                    ),
-                },
-                {"role": "user", "content": self._task_prompt(task)},
-            ],
-            chain=self.chain(),
-            lane="worker_chat",
-            mission_id=mission_id,
-            max_tokens=MAX_OUTPUT_TOKENS,
-        )
-        report: ResearchReport = result.value
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "Kamu worker riset teknis MAIS. Tulis laporan riset ringkas "
+                    "dalam markdown, langsung ke inti, tanpa basa-basi. Setiap "
+                    "klaim penting WAJIB masuk daftar claims dengan format "
+                    '{"text": str, "url": str|null, "verified": bool} '
+                    "(url boleh null bila tidak ada sumber)."
+                ),
+            },
+            {"role": "user", "content": self._task_prompt(task)},
+        ]
+        # w6.1: misi hard/critical + moa aktif -> Mixture-of-Agents TERSTRUKTUR:
+        # layer-1 beberapa model menulis laporan paralel -> layer-2 synthesizer
+        # menggabungkan yang terbaik (skema sama, falloff ke draf pertama).
+        policy = await self.ensemble_policy(mission_id, task.attempt)
+        if bool(policy.get("moa")) and self.ctx.settings.ensembles.moa_enabled:
+            layer1: list[list[str]] = []
+            for chain in (self.chain(), self.ctx.settings.models.coder,
+                          self.ctx.settings.models.worker):
+                if chain and chain not in layer1:
+                    layer1.append(chain)
+            report, result = await mixture_of_agents_structured(
+                gate,
+                ResearchReport,
+                messages,
+                layer1[:3],
+                self.ctx.settings.models.summarizer,
+                lane="worker_chat",
+                max_tokens=MAX_OUTPUT_TOKENS,
+            )
+            await self.ctx.events.alog(
+                "research_moa",
+                "info",
+                {"node_id": task.node_id, "models": len(layer1[:3])},
+            )
+        else:
+            result = await gate.generate(
+                ResearchReport,
+                messages,
+                chain=self.chain(),
+                lane="worker_chat",
+                mission_id=mission_id,
+                max_tokens=MAX_OUTPUT_TOKENS,
+            )
+            report = result.value
 
         rel = f"{self.ctx.settings.paths.workspace}code/{task.node_id}/report.md"
         target = paths.resolve_write(rel)

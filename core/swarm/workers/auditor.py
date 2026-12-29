@@ -29,6 +29,7 @@ from core.contracts import (
     Verdict,
 )
 from core.nimmesh import AllModelsFailed
+from core.nimmesh.ensembles import self_consistency
 from core.structured_output import StructuredOutput, StructuredOutputError
 from core.swarm.worker_base import BaseWorker, WorkerContext
 
@@ -90,29 +91,54 @@ class AuditorWorker(BaseWorker):
     async def _run(self, task: TaskAssign) -> TaskResult:
         mission_id = await self._mission_id(task.node_id)
         gate = StructuredOutput(self.ctx.engine, self.ctx.settings)
-        result = await gate.generate(
-            AuditVerdict,
-            [
-                {
-                    "role": "system",
-                    "content": (
-                        "Kamu critic QA/SRE MAIS. Audit hasil worker berdasar "
-                        "BUKTI EKSEKUSI (kode, test, log), bukan asumsi. Nilai "
-                        "rubric dengan bilangan bulat: correctness 0-3, tests "
-                        "0-3, style 0-2, docs 0-2. decision salah satu dari: "
-                        "pass | fail | needs_rework | escalate. critique wajib "
-                        "actionable dan ringkas; evidence berisi path/log yang "
-                        "menjadi dasar penilaian."
-                    ),
-                },
-                {"role": "user", "content": self._task_prompt(task)},
-            ],
-            chain=self.chain(),
-            lane="critic",
-            mission_id=mission_id,
-            max_tokens=MAX_OUTPUT_TOKENS,
-        )
-        audit: AuditVerdict = result.value
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "Kamu critic QA/SRE MAIS. Audit hasil worker berdasar "
+                    "BUKTI EKSEKUSI (kode, test, log), bukan asumsi. Nilai "
+                    "rubric dengan bilangan bulat: correctness 0-3, tests "
+                    "0-3, style 0-2, docs 0-2. decision salah satu dari: "
+                    "pass | fail | needs_rework | escalate. critique wajib "
+                    "actionable dan ringkas; evidence berisi path/log yang "
+                    "menjadi dasar penilaian."
+                ),
+            },
+            {"role": "user", "content": self._task_prompt(task)},
+        ]
+        # w6.1: misi hard/critical -> self-consistency voting atas verdict
+        # (critic yang konsisten lintas sampah jauh lebih andal; mayoritas
+        # hash kanonik — persis kasus pakai Self-Consistency, output kecil).
+        votes = 1
+        policy = await self.ensemble_policy(mission_id, task.attempt)
+        n_samples_raw = policy.get("n_samples", 1)
+        n_samples = n_samples_raw if isinstance(n_samples_raw, int) else 1
+        if n_samples > 1:
+            value, votes, _valid = await self_consistency(
+                gate,
+                AuditVerdict,
+                messages,
+                chain=self.chain(),
+                n=n_samples,
+                lane="critic",
+                max_tokens=MAX_OUTPUT_TOKENS,
+            )
+            await self.ctx.events.alog(
+                "auditor_consensus",
+                "info",
+                {"node_id": task.node_id, "votes": votes, "n": n_samples},
+            )
+            audit, result = value, None
+        else:
+            result = await gate.generate(
+                AuditVerdict,
+                messages,
+                chain=self.chain(),
+                lane="critic",
+                mission_id=mission_id,
+                max_tokens=MAX_OUTPUT_TOKENS,
+            )
+            audit = result.value
         verdict = Verdict(
             node_id=task.node_id,
             decision=audit.decision,
@@ -133,17 +159,22 @@ class AuditorWorker(BaseWorker):
                 task_id=task.node_id,
                 success=EPISODIC_SUCCESS,
             )
+        if result is not None:
+            metrics = CallMetrics(
+                prompt_tokens=int(result.chat_result.prompt_tokens),
+                output_tokens=int(result.chat_result.output_tokens),
+                latency_ms=int(result.chat_result.latency_ms),
+                retries=max(0, result.attempts - 1),
+            )
+        else:
+            # mode konsensus w6.1: n sampel divote; retries = suara pemenang
+            metrics = CallMetrics(retries=votes)
         return TaskResult(
             node_id=task.node_id,
             attempt=task.attempt,
             ok=ok,
             output=verdict.model_dump_json(),
-            metrics=CallMetrics(
-                prompt_tokens=int(result.chat_result.prompt_tokens),
-                output_tokens=int(result.chat_result.output_tokens),
-                latency_ms=int(result.chat_result.latency_ms),
-                retries=max(0, result.attempts - 1),
-            ),
+            metrics=metrics,
             self_report_quality=sum(audit.rubric.values()),
         )
 
