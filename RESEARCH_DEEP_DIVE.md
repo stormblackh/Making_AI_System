@@ -173,7 +173,7 @@ Output → .glb
 ### 3.1 2D Image & Tekstur — Pollinations.ai FLUX
 
 | Teknik | Deskripsi |
-|--------|----------|
+|--------|-----------|
 | **Prompt Engineering** | Prompt spesifik untuk tekstur (seamless, tileable, PBR-ready) |
 | **Negative Prompt** | Hindari artefak, watermark, teks, blur |
 | **Upscaling** | Tingkatkan resolusi tekstur untuk detail tinggi |
@@ -183,7 +183,7 @@ Output → .glb
 ### 3.2 Video & Animasi — Blender Camera Rig + FFmpeg
 
 | Teknik | Deskripsi |
-|--------|----------|
+|--------|-----------|
 | **Camera Rig** | Kamera dengan path animasi untuk shot cinematic |
 | **Keyframe Animation** | Animasi objek dan kamera |
 | **Render Layers** | Pisahkan objek untuk komposisi nanti |
@@ -193,7 +193,7 @@ Output → .glb
 ### 3.3 Audio & TTS — edge-tts + FFmpeg
 
 | Teknik | Deskripsi |
-|--------|----------|
+|--------|-----------|
 | **Voice Selection** | Pilih suara yang sesuai karakter (priawan, pria, anak, tua) |
 | **SSML** | Kontrol jeda, intonasi, kecepatan bicara |
 | **Audio Normalization** | Volume konsisten antar klip |
@@ -287,7 +287,7 @@ Seluruh slug dikonfirmasi langsung ke halaman model + katalog publik + agregator
 free-tier (itsfree.ai). Hasil per 28 Des 2026:
 
 | Slug | Status hosted gratis | Catatan |
-|------|---------------------|----------|
+|------|---------------------|---------|
 | `nvidia/nemotron-3.5-super-vl-120b-a12b` | ✅ Free Endpoint | VLM agentic/coding/tool-call; early-access reasoning |
 | `nvidia/nemotron-3-ultra-550b-a55b` | ✅ Free Endpoint | 561B hybrid Mamba-Transformer MoE, 1M ctx; **structured output TIDAK didukung**; sampel resmi `chat_template_kwargs {"thinking": true}` + `max_tokens 16384`; stream memuat `reasoning_content` |
 | `nvidia/nemotron-3.5-lightning-30b-a3b` | ✅ Free Endpoint | MoE 30B-A3B tercepat; structured output ✅ |
