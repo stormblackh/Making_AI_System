@@ -5,7 +5,7 @@ Alur run_task (ARCHITECTURE §6.6/§9.4 "Inspeksi visual 4 sudut", SCHEMAS §7):
   2. kumpulkan render PNG misi ini (maks jumlah sudut render dari
      ``settings.verification.asset_3d.render.angles``) -> path absolut via
      ``core.paths.resolve_read`` -> data URI base64;
-  3. BILA ADA gambar: kirim sekali panggilan VLM multimodal — messages content
+  3. BILA ADA gambar: kirim sekali panggil VLM multimodal — messages content
      list [{type:text, rubrik}, {type:image_url, data URI} per gambar] lewat
      ``StructuredOutput(ctx.engine, ctx.settings)`` dengan chain
      ``settings.models.vision`` + lane "critic". StructuredOutput memanggil
