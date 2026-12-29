@@ -1,3 +1,46 @@
+## w6.2 — Hardening: eskalasi adaptif + konsensus visual + slug guard terverifikasi (29 Des 2026)
+
+### Eskalasi adaptif (retry = lebih banyak compute)
+- `BaseWorker.ensemble_policy(mission_id, attempt)`: node yang gagal lalu dicoba ulang OTOMATIS naikkan n_samples (+1 per attempt, cap `ESCALATION_SAMPLE_CAP=4`) + event `ensemble_escalated` — kegagalan = sinyal jawaban mudah tidak cukup; retry dengan compute sama cenderung gagal lagi.
+- Semua worker kritis (auditor/research/coder/vision_qa) meneruskan `task.attempt`.
+
+### Konsensus visual (vision_qa)
+- Misi hard/critical: skor rubrik VLM via self-consistency (mayoritas kanonik) + event `vision_consensus` — penilaian visual konsisten lintas sampel jauh lebih tahan halusinasi VLM tunggal.
+
+### Validasi & UX
+- Slug guardrails DIVERIFIKASI: `nvidia/llama-3.1-nemoguard-8b-content-safety` (katalog: Free Endpoint ada tapi DEPRECATED; klaim w6 sebelumnya "content-control" salah — 404, dikoreksi; heuristik offline tetap primus, nemoguard default OFF).
+- `mais probe` tanpa key: pesan jelas "tanpa key NIM — isi config/keys.env dulu" (sebelumnya error kabur "Illegal header value b'Bearer '").
+- `probe_endpoints` tanpa key: panduan instalasi keys.env sebelum exit 1 (bukan daftar "model hilang" yang menyesatkan).
+- `tools/eval.py` mode baru `bon`: best-of-N 3 draf lintas chain + hakim JudgeDecision (default --mode single,sc,moa,bon).
+
+### Angka
+- **517 test hijau (100% offline)** (+4); ruff 0 error; mypy 0 error di 119 file.
+
+---
+
+## w6.1 — God-Tier Push: complexity routing penuh + eval harness (29 Des 2026)
+
+### Complexity routing NYATA (bukan hanya classifier)
+- **Migrasi 003**: kolom `missions.complexity` (easy|medium|hard|critical) — diisi otomatis saat `plan()` oleh `classify_complexity` (decision-8b, gate `ensembles.complexity_gate`); event `complexity_classified` + field `PlanOutcome.complexity`.
+- **BaseWorker.mission_complexity/ensemble_policy**: seluruh worker kini membaca kebijakan misinya (NULL/gate off -> medium, gagal-aman total).
+
+### Ensemble dijalurkan ke SEMUA worker kritis
+- **Auditor**: misi hard/critical -> verdict via self-consistency voting (n_samples sampel, mayoritas kanonik) + event `auditor_consensus` — critic konsisten = gerbang kualitas sistem jauh lebih andal.
+- **Research**: misi hard/critical + moa -> `mixture_of_agents_structured`: 3 model menulis laporan paralel -> synthesizer menggabungkan (skema sama, falloff draf pertama) + event `research_moa`.
+- **Coder**: misi hard/critical -> **best-of-N lintas model dengan sandbox pytest sebagai JURI NYATA** — kandidat pertama yang lulus verifikasi nyata menang (verifikasi gratis lokal, bukan tebakan model).
+
+### Harness evaluasi terukur — `tools/eval.py`
+- 12 soal penalaran deterministik (aritmetika multi-langkah/logika/barisan), 3 mode: `single` vs `sc` (self-consistency n=3) vs `moa` — akurasi + jumlah panggilan diukur per mode; laporan JSON ke `logs/report/eval_*.json`.
+- Ini tolok ukur INTERNAL untuk memaksimalkan konfigurasi secara terukur (bukan klaim kosong): ubah policy SSOT -> ukur ulang -> bandingkan.
+
+### Verifikasi pengguna diterima
+- **qwen/qwen4-35b-a3b dikonfirmasi BISA DIPAKAI lewat panggilan nyata oleh pemilik repo** (29 Des 2026; structured output + function calling + reasoning, 1M ctx) — dipulihkan ke posisi workhorse: chain worker/critic_code posisi-2, primary untuk worker_research_2 / head_qa_sre / worker_coder_2 (render tag free di halaman katalog memang tidak konsisten; bukti panggilan sukses menang; chain fallback tetap melindungi).
+
+### Angka
+- **513 test hijau (100% offline)** (+10); ruff 0 error; mypy 0 error di **119 file source** (+tools/eval.py).
+
+---
+
 # CHANGELOG — MAIS (Multi-Agent AI System Swarm)
 
 Format: satu seksi per gelombang implementasi; angka test = hasil `pytest`
@@ -58,6 +101,7 @@ nyata pada akhir gelombang (kalibrasi ulang selalu via pytest, bukan klaim).
 
 **466 test hijau (+1 regresi baru); ruff bersih; `mypy` 0 error di 116 file
 sumber (`core/ tools/ mcp/ ui/ scripts/ assets/`) — deviasi DoD v1.0 (ruff/
+
 mypy/pytest) tertutup penuh.**
 
 ### Diperbaiki
@@ -134,7 +178,7 @@ mypy/pytest) tertutup penuh.**
 - `core/localguard/reswatch.py` — pemantau fd (`check_fds`, anti-spam event).
 - `core/memory/vectors.py` — `stats()/check_bloat()/defrag()` (WAL+VACUUM).
 - Config SSOT: seksi `guardrails/observability/bulkhead/backpressure/maintenance`
-  + `fd_high_watermark` + `bloat_*`; fix typo `on_windown` → `on_winddown`.
+  + `fd_high_watermark` + `bloat_*`; fix typo `on_windown` → `on_windown`.
 - CI GitHub Actions (ruff + pytest 3.11/3.12, offline).
 
 ### Menyusul (butuh kunci API / perangkat / keputusan)
@@ -149,3 +193,32 @@ mypy/pytest) tertutup penuh.**
 ## w2 — Orchestrator 6 tahap, pabrik aset (114 test) — lihat git log
 ## w1 — structured_output, localguard, media clients, skills (138 test) — lihat git log
 ## G1 — fondasi contracts/state/nimmesh/memory — lihat git log
+
+## w6 — Astra-Class Upgrade (28 Des 2026)
+
+### Riset & koreksi katalog NIM (jawaban "model ini bisa dipakai atau enggak")
+- **Katalog diverifikasi langsung** (build.nvidia.com, 28 Des 2026): Free Endpoint dikonfirmasi untuk super-vl-120b / ultra-550b / lightning-30b / omni-30b / kimi-k3.1-pro / minimax-m3.1-flash / perplexity-decider-v1.3 / decision-8b / llama-3.2-nv-embedqa-1b-v2 / arctic-embed-l.
+- **Salah-konfigurasi lama dipangkas**: chain embed lama (`embed-qa-4` halaman 404; `nemotron-3.5-embed-8b/-1b` download-only tanpa hosted gratis) membuat memori 3-lapis SELALU jatuh diam-diam ke hashing 512-dim. Chain embed baru: `llama-3.2-nv-embedqa-1b-v2` → `snowflake/arctic-embed-l` → `local:hashing-embed`. `qwen4-35b-a3b` (tag free tidak terlihat) hanya dipakai sebagai fallback TERAKHIR. Slug nemoguard diganti `nvidia/llama-3.1-nemoguard-8b-content-control`.
+- **`tools/probe_endpoints --live`**: 1 panggilan nyata per model (chat 1-token + embed ping) — menjawab definitif "bisa dipakai atau tidak" (manifest saja tidak cukup). Exit 2 bila panggilan nyata gagal. Hasil ikut tertulis ke `contracts/endpoint_contracts.json`.
+- **`embed_degraded` event**: degradasi embedding ke hashing kini TERLIHAT (maks 1/10 menit) — tidak lagi membusuk diam-diam.
+
+### Engine NIM (model thinking + per-model params)
+- `ChatResult.reasoning` + adapter mengumpulkan `delta.reasoning_content` (Ultra/Omni) — chunk reasoning menjaga watchdog idle tetap hidup (fase thinking panjang ≠ hang).
+- `models.model_params` (SSOT): merge payload per-model (`chat_template_kwargs` thinking Ultra, `reasoning_budget` Omni) + `max_tokens_cap` memotong max_tokens pemanggil (anti 400; 24000 → 16384 berbasis sampel resmi).
+
+### Lapisan ensemble test-time-compute (`core/nimmesh/ensembles.py`, gate `ensembles` SSOT)
+- **Cross-model GoT**: cabang dekomposisi memakai model BERBEDA (orchestrator/coder/worker) — diversitas model > diversitas prompt.
+- **Multi-judge vote**: 3 hakim chain beda → mayoritas (seri → index terkecil, deterministik).
+- **`best_of_n` / `self_consistency` / `mixture_of_agents`**: pustaka ensemble siap pakai (judge terstruktur / mayoritas hash kanonik / synthesizer layer-2), gagal-aman total ke jalur tunggal.
+- **Complexity routing**: `classify_complexity` via decision-8b → kebijakan `ensembles.policy` (n_samples/debate/moa per tingkat).
+- **Reflexion coder**: kegagalan pytest → kritik-diri → regen in-worker sebelum requeue pool (hemat siklus scheduler); event `coder_reflexion`.
+
+### Bug nyata dipangkas (ditemukan test w6)
+- **Stale `__pycache__`**: regen file berukuran sama dalam detik yang sama → bytecode lama dianggap valid (mtime+size) → sandbox menjalankan kode LAMA; reflexion "tidak pernah sembuh". Fix: `sys.dont_write_bytecode` runner + bersihkan `__pycache__` per ronde (5/5 deterministik).
+- **Test tergantung lingkungan**: test "tanpa blender" gagal di laptop pemilik repo (blender asli terinstal). Fix: injeksi BlenderCtl binary mati.
+- **Anti-brittle**: 16 file test yang mem-hardcode nilai SSOT ditulis ulang derivatif dari settings (tuning config tidak lagi merusak test); E-OBS-03 memakai cermin murni `evaluate()`.
+- Tuning evidence-based: `worker_prompt_max_tokens 16384` (sampel resmi), `similarity_gate 0.95` (0.92 = risiko cache-hit salah), `heavy_semaphore 3` (RAM 8-16 GB), `burst_max_close 2` (3 burst <1 s terlihat abuse), AIMD increase 0.6 / decrease 0.4 / floor 8 dipertahankan (test mengunci kontrak clamp floor).
+
+### Angka
+- **503 test hijau (100% offline)** — naik dari 478 (+25: ensembel 14, model-params/reasoning/embed-degraded/probe-live 6, cross-model/multi-judge 4, reflexion 1).
+- ruff 0 error; mypy 0 error di **118 file source** (+1 modul baru `core/nimmesh/ensembles.py`).
