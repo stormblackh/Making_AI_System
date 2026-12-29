@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -132,13 +133,31 @@ def _sanitize_candidate(plan: GotPlan) -> GotCandidate | None:
 
 
 class GotDecompose:
-    """Tahap GoT: decompose (3 cabang) + vote (self-critique)."""
+    """Tahap GoT: decompose (3 cabang) + vote (self-critique / multi-judge w6).
+
+    w6 (``ensembles.enabled`` + ``got_cross_model``): cabang dekomposisi memakai
+    MODEL BERBEDA (chain orchestrator / coder / worker) — diversitas model >
+    diversitas prompt (inti Mixture-of-Agents). ``vote_judges > 1``: vote
+    dilakukan HAKIM BERBEDA dan diputuskan mayoritas (anti bias satu model).
+    Semua gate OFF -> perilaku identik pra-w6.
+    """
 
     def __init__(self, settings: Settings, structured: StructuredOutput) -> None:
         self.settings = settings
         self.structured = structured
 
     # ------------------------------------------------------------ decompose
+
+    def _branch_chains(self) -> list[list[str]]:
+        """Chain per cabang: model beda (w6) atau chain orchestrator seragam."""
+        ens = self.settings.ensembles
+        if ens.enabled and ens.got_cross_model:
+            return [
+                self.settings.models.orchestrator,
+                self.settings.models.coder,
+                self.settings.models.worker,
+            ]
+        return [self.settings.models.orchestrator]
 
     async def decompose(
         self, spec: MissionSpec, *, context: str = ""
@@ -149,8 +168,10 @@ class GotDecompose:
         menghasilkan kandidat kosong dilewati; bila SEMUA cabang gagal parse,
         error percobaan terakhir (StructuredOutputError) di-raise ulang.
         """
+        chains = self._branch_chains()
         tasks = [
-            self._one_branch(spec, idx, context) for idx in range(GOT_CANDIDATES)
+            self._one_branch(spec, idx, context, chains[idx % len(chains)])
+            for idx in range(GOT_CANDIDATES)
         ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         candidates: list[GotCandidate] = []
@@ -167,7 +188,7 @@ class GotDecompose:
         return candidates
 
     async def _one_branch(
-        self, spec: MissionSpec, idx: int, context: str
+        self, spec: MissionSpec, idx: int, context: str, chain: list[str]
     ) -> GotCandidate | None:
         """Satu cabang GoT: panggilan LLM dengan sudut pandang ke-i + sanitasi."""
         name, instruction = PERSPECTIVES[idx % len(PERSPECTIVES)]
@@ -184,7 +205,7 @@ class GotDecompose:
         result = await self.structured.generate(
             GotPlan,
             messages,
-            chain=self.settings.models.orchestrator,
+            chain=chain,
             lane=Lane.CONTROL.value,
         )
         candidate = _sanitize_candidate(result.value)
@@ -196,14 +217,29 @@ class GotDecompose:
 
     # ------------------------------------------------------------ vote
 
+    def _judge_chains(self) -> list[list[str]]:
+        """Chain hakim vote: model beda (w6) atau chain orchestrator tunggal."""
+        ens = self.settings.ensembles
+        if ens.enabled and ens.vote_judges > 1:
+            pool = [
+                self.settings.models.orchestrator,
+                self.settings.models.critic_code,
+                self.settings.models.summarizer,
+            ]
+            return pool[: max(1, ens.vote_judges)]
+        return [self.settings.models.orchestrator]
+
     async def vote(
         self, candidates: list[GotCandidate], spec: MissionSpec
     ) -> tuple[GotCandidate, str]:
         """Self-critique: LLM memilih kandidat terbaik; return (kandidat, critique).
 
-        chosen_index di luar jangkauan atau LLM gagal -> fallback kandidat
-        pertama + DEFAULT_CRITIQUE (pipeline tetap lanjut; validator tahap
-        berikutnya tetap menyaring kandidat).
+        w6 multi-judge: tiap hakim memilih chosen_index secara independen;
+        kandidat dengan suara terbanyak menang ( seri -> index terkecil,
+        deterministik ). chosen_index di luar jangkauan suatu hakim dihitung
+        sebagai suara kandidat 0 (konservatif). Semua hakim gagal parse ->
+        fallback kandidat pertama + DEFAULT_CRITIQUE (pipeline tetap lanjut;
+        validator tahap berikutnya tetap menyaring kandidat).
         """
         if not candidates:
             raise ValueError("vote: tidak ada kandidat untuk divote")
@@ -216,24 +252,52 @@ class GotDecompose:
             " critique singkat (merge_notes untuk saran penggabungan bila ada)."
         )
         messages: list[dict[str, Any]] = [{"role": "user", "content": content}]
+        chains = self._judge_chains()
+        if len(chains) == 1:
+            idx, critique = await self._vote_single(messages, chains[0], candidates)
+            return candidates[idx], critique
+        # w6: multi-judge paralel + mayoritas.
+        judgements = await asyncio.gather(
+            *(self._vote_single(messages, chain, candidates) for chain in chains),
+            return_exceptions=True,
+        )
+        votes: Counter[int] = Counter()
+        critiques: dict[int, str] = {}
+        for judgement in judgements:
+            if isinstance(judgement, BaseException):
+                logger.warning("got_decompose: satu hakim gagal: %s", judgement)
+                continue
+            votes[judgement[0]] += 1
+            critiques.setdefault(judgement[0], judgement[1])
+        if not votes:  # semua hakim gagal -> kandidat pertama
+            return candidates[0], DEFAULT_CRITIQUE
+        # mayoritas suara; seri antara pemenang -> index terkecil (deterministik)
+        top = max(votes.values())
+        best = min(idx for idx, n in votes.items() if n == top)
+        return candidates[best], critiques.get(best, DEFAULT_CRITIQUE)
+
+    async def _vote_single(
+        self, messages: list[dict[str, Any]], chain: list[str], candidates: list[GotCandidate]
+    ) -> tuple[int, str]:
+        """Satu hakim: return (chosen_index valid, critique)."""
         try:
             result = await self.structured.generate(
                 VoteDecision,
                 messages,
-                chain=self.settings.models.orchestrator,
+                chain=chain,
                 lane=Lane.CONTROL.value,
             )
         except StructuredOutputError as exc:
             logger.warning("got_decompose: vote gagal diparse; fallback kandidat 1: %s", exc)
-            return candidates[0], DEFAULT_CRITIQUE
+            return 0, DEFAULT_CRITIQUE
         decision = result.value
         if not 0 <= decision.chosen_index < len(candidates):
             logger.warning(
                 "got_decompose: vote chosen_index=%d di luar jangkauan; fallback kandidat 1.",
                 decision.chosen_index,
             )
-            return candidates[0], DEFAULT_CRITIQUE
-        return candidates[decision.chosen_index], decision.critique
+            return 0, DEFAULT_CRITIQUE
+        return decision.chosen_index, decision.critique
 
     @staticmethod
     def _candidate_digest(candidates: list[GotCandidate]) -> str:

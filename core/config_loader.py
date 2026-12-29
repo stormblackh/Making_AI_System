@@ -422,7 +422,7 @@ class GuardrailsCfg(BaseModel):
 
 
 class PrometheusCfg(BaseModel):
-    """Eksposi /metrics Prometheus (text format v0.0.4, stdlib http)."""
+    """Eksposisi /metrics Prometheus (text format v0.0.4, stdlib http)."""
 
     enabled: bool = False
     host: str = "127.0.0.1"
