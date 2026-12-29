@@ -165,7 +165,9 @@ def test_config_ssot_default_dari_yaml():
     """swarm_config.yaml SSOT: nemoguard off, slug + parameter bawaan masuk Settings."""
     cfg = load_config(REPO_ROOT / "config" / "swarm_config.yaml").guardrails.nemoguard
     assert cfg.enabled is False
-    assert cfg.model_id == "nvidia/nemoguard-jailbreak-detect-v1"
+    # w6.2: slug diverifikasi katalog 29 Des 2026 (Free Endpoint, deprecated —
+    # heuristik tetap primus; probe --live memvalidasi kapan pun).
+    assert cfg.model_id == "nvidia/llama-3.1-nemoguard-8b-content-safety"
     assert cfg.fallback_models == []
     assert cfg.max_tokens == 512
     assert cfg.temperature == 0.0

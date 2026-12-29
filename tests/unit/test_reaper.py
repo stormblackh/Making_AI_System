@@ -105,9 +105,10 @@ async def test_idle_butuh_durasi_minimum(settings, events):
     try:
         reaper.register(proc.pid, "ffmpeg", 600.0)
         assert await reaper.sweep() == 0  # baseline cpu
-        clock.advance(100)  # idle 100 dtk < 300 dtk
+        idle_thr = settings.local_resources.zombie_cpu_idle_min * 60.0
+        clock.advance(idle_thr - 5)  # idle di bawah ambang SSOT
         assert await reaper.sweep() == 0  # masih dipertaruhkan
-        clock.advance(201)  # total idle 301 dtk >= ambang
+        clock.advance(6)  # total idle melewati ambang
         assert await reaper.sweep() == 1
         assert not psutil.pid_exists(proc.pid)
     finally:
@@ -157,7 +158,9 @@ async def test_sweep_membiarkan_proses_sibuk(settings, events):
     reaper = ZombieReaper(settings, events, clock=clock, proc_factory=lambda pid: fake)
     reaper.register(busy_pid, "blender", 600.0)
     assert await reaper.sweep() == 0
-    for _ in range(3):
+    # 2 ronde: umur total tetap < 2 x timeout 600 s (progres CPU terbukti me-reset
+    # masa idle; pembunuhan hard_timeout diuji test terpisah — anti-brittle w6).
+    for _ in range(2):
         clock.advance(settings.local_resources.zombie_cpu_idle_min * 60 + 1)
         fake.cpu += 1.5  # ada progres CPU → bukan zombie
         assert await reaper.sweep() == 0

@@ -34,15 +34,20 @@ def test_snapshot_default_dan_level_valid():
 
 def test_klasifikasi_level(settings, events):
     """Semua cabang klasifikasi: ok/high/critical dari RAM & disk, floor termal."""
+    ram_floor = float(settings.local_resources.ram_floor_mb)
+    ram_crit = float(settings.local_resources.ram_critical_mb)
+    disk_high = float(settings.local_resources.disk_high_pct)
+    disk_crit = float(settings.local_resources.disk_critical_pct)
+    thermal = float(settings.local_resources.thermal_throttle_c)
     cases: list[tuple[tuple[float, float, float | None], str]] = [
         ((8000.0, 50.0, 30.0), "ok"),
-        ((1200.0, 50.0, None), "high"),  # RAM 1200 < floor 1500 (>= critical 800)
-        ((5000.0, 10.0, None), "high"),  # disk bebas 10% < (100 - 85)
-        ((700.0, 50.0, None), "critical"),  # RAM 700 < critical 800
-        ((5000.0, 3.0, None), "critical"),  # disk bebas 3% < (100 - 93)
-        ((5000.0, 50.0, 95.0), "floor"),  # termal 95 >= 85
-        ((5000.0, 15.0, 40.0), "ok"),  # tepat di bawah ambang → sehat
-        ((700.0, 3.0, 95.0), "critical"),  # termal TIDAK menimpa critical
+        ((ram_floor - 300, 50.0, None), "high"),  # RAM di bawah floor, di atas critical
+        ((5000.0, 100.0 - disk_high - 2, None), "high"),  # disk pakai > ambang high
+        ((ram_crit - 100, 50.0, None), "critical"),  # RAM < critical
+        ((5000.0, 100.0 - disk_crit - 1, None), "critical"),  # disk pakai > ambang critical
+        ((5000.0, 50.0, thermal + 10), "floor"),  # termal >= throttle
+        ((5000.0, 100.0 - disk_high + 6, 40.0), "ok"),  # tepat di bawah ambang → sehat
+        ((ram_crit - 100, 100.0 - disk_crit - 1, thermal + 10), "critical"),  # termal TIDAK menimpa
     ]
     for values, expected in cases:
         watch = ResourceWatch(settings, events, probe=lambda v=values: v)
@@ -81,12 +86,16 @@ def test_event_hanya_saat_transisi(settings, events):
 
 def test_event_disk_dan_termal(settings, events):
     """Transisi karena disk dan termal memakai kind + severity yang benar."""
+    # ambang disk dihitung dari SSOT (anti-brittle w6)
+    free_high = 100.0 - settings.local_resources.disk_high_pct - 2
+    free_crit = 100.0 - settings.local_resources.disk_critical_pct - 1
+    thermal_hot = settings.local_resources.thermal_throttle_c + 10.0
     probe = SeqProbe(
         [
-            (8000.0, 10.0, None),  # disk bebas 10% → high → disk_high
-            (8000.0, 3.0, None),  # disk bebas 3% → critical → disk_critical
+            (8000.0, free_high, None),  # disk pakai > high → disk_high
+            (8000.0, free_crit, None),  # disk pakai > critical → disk_critical
             (8000.0, 50.0, None),  # pulih → ok → resources_ok
-            (8000.0, 50.0, 95.0),  # panas → floor → thermal_throttle
+            (8000.0, 50.0, thermal_hot),  # panas → floor → thermal_throttle
         ]
     )
     watch = ResourceWatch(settings, events, probe=probe)
