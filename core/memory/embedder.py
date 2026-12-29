@@ -11,6 +11,11 @@ dihasilkan (anti-drift E-MEM-04): setelah tiap operasi, atribut
 `last_namespace` berisi model yang DIPAKAI (primary saat sukses,
 'local:hashing-embed' saat fallback) — caller menagihnya untuk kolom
 `memory_vectors.embed_model`.
+
+w6: degradasi ke hashing TIDAK lagi senyap — event `embed_degraded` (maks
+satu per 10 menit) dicatat bila repo events tersuntik, sehingga salah-slug
+model embedding (kasus w5: embed-qa-4 404 + nemotron-3.5-embed-8b download-only)
+langsung terlihat di status/laporan alih-alih membusuk diam-diam di 512-dim.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ import inspect
 import logging
 import math
 import re
+import time
 from typing import Any
 
 from core.config_loader import Settings
@@ -30,20 +36,30 @@ logger = logging.getLogger("mais.memory")
 HASHING_NAMESPACE = "local:hashing-embed"
 _HASH_DIM = 512
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_DEGRADED_EVENT_GAP_S = 600.0  # anti-spam event embed_degraded (10 menit)
 
 
 class Embedder:
     """Wrapper embedding NIM dengan fallback hashing deterministik."""
 
-    def __init__(self, settings: Settings, *, engine: Any | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        engine: Any | None = None,
+        events: Any | None = None,
+    ) -> None:
         """engine: NimEngine (Wave 1-B) — type Any agar modul ini tidak
-        bergantung pada implementasi engine (test menyuntik stub)."""
+        bergantung pada implementasi engine (test menyuntik stub).
+        events: EventsRepo opsional — mencatat event embed_degraded (w6)."""
         self.settings = settings
         self._engine = engine
+        self._events = events
         chain = settings.models.embed
         self._primary: str = chain[0] if chain else HASHING_NAMESPACE
         # Namespace hasil operasi TERAKHIR (dibaca EpisodicMemory, E-MEM-04).
         self.last_namespace: str = self.namespace
+        self._last_degraded_log = float("-inf")  # sentinel monotonic (w5.1 lesson)
 
     # ------------------------------------------------------------------ API
 
@@ -64,6 +80,7 @@ class Embedder:
             return vecs
         except Exception as e:  # noqa: BLE001 — fallback total, jangan gagalkan tulis memori
             logger.warning("embed passage gagal (%s) — fallback hashing E-MEM-04", e)
+            await self._log_degraded("passage", e)
             self.last_namespace = HASHING_NAMESPACE
             return [self._hashing(t) for t in texts]
 
@@ -77,10 +94,35 @@ class Embedder:
             return vecs[0]
         except Exception as e:  # noqa: BLE001 — lihat embed_passages
             logger.warning("embed query gagal (%s) — fallback hashing E-MEM-04", e)
+            await self._log_degraded("query", e)
             self.last_namespace = HASHING_NAMESPACE
             return self._hashing(text)
 
     # -------------------------------------------------------------- internal
+
+    async def _log_degraded(self, mode: str, exc: Exception) -> None:
+        """Catat event embed_degraded (maks 1/10 menit) bila repo events ada.
+
+        Tanpa repo (test ringan / konstruksi offline) -> no-op total.
+        """
+        if self._events is None:
+            return
+        now = time.monotonic()
+        if now - self._last_degraded_log < _DEGRADED_EVENT_GAP_S:
+            return
+        self._last_degraded_log = now
+        try:
+            await self._events.alog(
+                "embed_degraded",
+                "warn",
+                {
+                    "primary": self._primary,
+                    "mode": mode,
+                    "error": f"{type(exc).__name__}: {exc}"[:200],
+                },
+            )
+        except Exception:  # noqa: BLE001 — event tidak boleh menggugurkan fallback
+            logger.debug("embed_degraded event gagal ditulis", exc_info=True)
 
     async def _call_engine(self, texts: list[str], *, input_type: str) -> list[list[float]]:
         """Panggil engine.embed; toleran engine sync maupun async."""

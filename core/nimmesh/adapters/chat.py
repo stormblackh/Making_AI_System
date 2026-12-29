@@ -39,7 +39,7 @@ async def chat_completion(
     model: str,
     payload: dict[str, Any],
     timeouts: TimeoutsCfg,
-) -> tuple[str, str | None, dict[str, Any], int]:
+) -> tuple[str, str | None, dict[str, Any], int, str]:
     """POST {base_url}/chat/completions dengan stream SSE.
 
     Mengumpulkan choices[0].delta.content sampai [DONE]; usage diambil dari
@@ -47,6 +47,11 @@ async def chat_completion(
     - idle per-chunk stream_idle_s  (asyncio.wait_for per baris SSE),
     - total cap stream_max_s.
     Kedua watchdog mengembalikan partial (finish_reason=None).
+
+    w6: delta.reasoning_content (model thinking: Ultra-550B, Omni) dikumpulkan
+    terpisah sebagai `reasoning` — chunk reasoning JUGA me-reset watchdog idle
+    (aktivitas stream), sehingga fase thinking panjang tidak salah dicurigai
+    hang (E-API-02).
     """
     url = f"{base_url.rstrip('/')}/chat/completions"
     body: dict[str, Any] = dict(payload)
@@ -68,9 +73,10 @@ async def chat_completion(
 
 async def _consume_sse(
     resp: httpx.Response, timeouts: TimeoutsCfg
-) -> tuple[str, str | None, dict[str, Any], int]:
+) -> tuple[str, str | None, dict[str, Any], int, str]:
     """Baca stream SSE dengan watchdog idle & total; kembalikan hasilnya."""
     parts: list[str] = []
+    reasoning_parts: list[str] = []
     finish: str | None = None
     usage: dict[str, Any] = {}
     t0 = time.monotonic()
@@ -80,14 +86,14 @@ async def _consume_sse(
     while True:
         remaining = total_s - (time.monotonic() - t0)
         if remaining <= 0:  # cap total stream terlampaui -> partial (E-API-02)
-            return "".join(parts), None, usage, resp.status_code
+            return "".join(parts), None, usage, resp.status_code, "".join(reasoning_parts)
         try:
             # watchdog idle: tidak ada chunk dalam stream_idle_s -> partial
             line = await asyncio.wait_for(lines.__anext__(), timeout=min(idle_s, remaining))
         except StopAsyncIteration:
             break  # stream berakhir ([DONE] atau tidak)
         except TimeoutError:
-            return "".join(parts), None, usage, resp.status_code
+            return "".join(parts), None, usage, resp.status_code, "".join(reasoning_parts)
         if not line.startswith("data:"):
             continue
         data = line[len("data:") :].strip()
@@ -105,8 +111,11 @@ async def _consume_sse(
             content = delta.get("content")
             if content:
                 parts.append(str(content))
+            reasoning = delta.get("reasoning_content")
+            if reasoning:
+                reasoning_parts.append(str(reasoning))
             reason = choices[0].get("finish_reason")
             if reason:
                 finish = str(reason)
     # tanpa [DONE] ATAU tanpa finish_reason -> partial (ditandai finish None)
-    return "".join(parts), finish, usage, resp.status_code
+    return "".join(parts), finish, usage, resp.status_code, "".join(reasoning_parts)

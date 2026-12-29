@@ -36,43 +36,72 @@ nim:
     interval_min: 10
     on_model_missing: "fallback_then_event"
   limits:
-    assumed_rpm_per_key_model: 38  # margin < 40 RPM free tier
+    assumed_rpm_per_key_model: 38  # VERIFIED (forum NVIDIA Des 2026): free tier 40 RPM/key/model
     aimd:
-      increase: 0.6                # OPTIMIZED AGGRESSIVE: naik lebih cepat
-      decrease_factor: 0.4        # OPTIMIZED: turun lebih cepat saat error
-      floor_rpm: 8                 # OPTIMIZED: floor lebih tinggi
-    burst_max_close: 3             # OPTIMIZED: boleh lebih banyak burst
-    gap_jitter: [0.7, 1.1]         # OPTIMIZED: jitter lebih kecil
-    worker_prompt_max_tokens: 24000   # OPTIMIZED AGGRESSIVE: konteks sangat besar
-    structured_repair_attempts: 7     # OPTIMIZED AGGRESSIVE: sangat banyak repair
+      increase: 0.6                # pemulihan kapasitas +60%/interval sehat
+      decrease_factor: 0.4         # penurunan -60% saat 429 (defensif, cepat lari dari storm)
+      floor_rpm: 8                 # floor bertahap: di bawah 8 RPM misi nyaris berhenti
+    burst_max_close: 2             # <=2 request <1 s per key (3 burst beruntun terlihat sebagai abuse)
+    gap_jitter: [0.85, 1.3]        # gap natural antar-panggilan
+    worker_prompt_max_tokens: 16384   # VERIFIED: sampel resmi Ultra-550B memakai 16384 (24000 bisa 400)
+    structured_repair_attempts: 5     # E-API-03: maks ronde repair-pass JSON (3 -> 5)
   timeouts:
     chat_connect_s: 15
-    chat_read_s: 240              # OPTIMIZED AGGRESSIVE: sangat longgar untuk 3D complex
-    stream_idle_s: 120            # OPTIMIZED: idle lebih longgar
-    stream_max_s: 420             # OPTIMIZED: stream max lebih lama
+    chat_read_s: 240              # model thinking (Ultra reasoning_budget 16K) butuh menit per jawaban
+    stream_idle_s: 120            # reasoning chunk = keepalive; idle 120s = benar2 mati
+    stream_max_s: 420             # VERIFIED: jawaban reasoning panjang >5 menit di free tier
     embeddings_total_s: 90
-    pollinations_image_s: 180     # OPTIMIZED: image gen lebih lama
-    tts_s: 180                      # OPTIMIZED: TTS lebih lama
-    blender_render_s: 2400         # OPTIMIZED AGGRESSIVE: render 3D sangat lama
-    ffmpeg_encode_s: 1800          # OPTIMIZED: encode video lebih lama
+    pollinations_image_s: 180     # FLUX dev 30 steps @1024px bisa >2 menit
+    tts_s: 180                      # edge-tts: hard timeout per job sintesis
+    blender_render_s: 2400         # render 1024px + 48 samples 4 sudut di laptop
+    ffmpeg_encode_s: 1800          # encode 1080p60 h264
   media_response_max_mb: 100
 
-# ============ REGISTRY MODEL (hasil riset katalog build.nvidia.com, Des 2026) ============
+# ============ REGISTRY MODEL — DIVERIFIKASI LANGSUNG build.nvidia.com (w6, 28 Des 2026) ============
 # Chain per role: indeks 0 = primary, sisanya fallback (E-API-01/06/11).
 # Slug "pollinations:*" dan "local:*" = runner non-NIM.
-# Catatan koreksi: blueprint lama memakai deepseek-ai/deepseek-v4.1-flash sebagai
-# fallback coder, padahal ARCHITECTURE §9.4 mencatatnya "tidak ada di katalog NIM".
-# Diganti minimaxai/minimax-m3.1-flash (Free Endpoint, terkonfirmasi ada).
+#
+# STATUS VERIFIKASI KATALOG (halaman model + katalog publik, 28 Des 2026):
+#  [FREE] nvidia/nemotron-3.5-super-vl-120b-a12b ........ Free Endpoint (VLM agentic/coding/tool-call)
+#  [FREE] nvidia/nemotron-3-ultra-550b-a55b ............ Free Endpoint (561B hybrid Mamba-MoE, 1M ctx)
+#  [FREE] nvidia/nemotron-3.5-lightning-30b-a3b ........ Free Endpoint (MoE cepat, structured output OK)
+#  [FREE] nvidia/nemotron-3-nano-omni-30b-a3b-reasoning  Free Endpoint (omni: video+audio+image+text)
+#  [FREE] moonshotai/kimi-k3.1-pro ..................... Free Endpoint
+#  [FREE] minimaxai/minimax-m3.1-flash ................ Free Endpoint
+#  [FREE] perplexity-ai/perplexity-decider-v1.3 ....... Free Endpoint (model keputusan)
+#  [FREE] nvidia/nemotron-3.5-decision-8b ............. Free Endpoint (klasifikasi/routing/scoring)
+#  [FREE] nvidia/llama-3.2-nv-embedqa-1b-v2 .......... Free Endpoint (embedding retrieval, 1024-dim)
+#  [FREE] snowflake/arctic-embed-l ................... Free Endpoint (embedding fallback)
+#  [LIVE] qwen/qwen4-35b-a3b ......................... DIVERIFIKASI PANGGILAN NYATA oleh
+#         pemilik repo 29 Des 2026 (structured output + function calling + reasoning,
+#         1M ctx; render tag free di halaman katalog tidak konsisten — panggilan
+#         sukses adalah bukti kuat; chain fallback melindungi bila berubah)
+#  [FAIL] nvidia/embed-qa-4 .......................... halaman 404 -> DIBUANG
+#  [FAIL] nvidia/nemotron-3.5-embed-8b / -1b ......... hanya self-host (Download Only,
+#         TANPA hosted endpoint gratis) -> DIBUANG. Inilah salah-konfigurasi lama:
+#         memory 3-lapis selalu jatuh ke hashing 512-dim lokal.
+# Jalankan `python -m tools.probe_endpoints --live` untuk verifikasi ulang nyata.
 models:
-  # OPTIMIZED AGGRESSIVE: Nemotron-3.5-Super-VL-120B untuk SEMUA role kritis (coding, critic, vision)
   orchestrator: ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3-ultra-550b-a55b"]
   worker:       ["nvidia/nemotron-3.5-lightning-30b-a3b", "qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
-  coder:        ["nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
-  critic_code:  ["nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b"]
-  vision:       ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "qwen/qwen4-35b-a3b"]
-  router:       ["nvidia/nemotron-3.5-decision-8b", "nvidia/nemotron-3.5-lightning-30b-a3b"]
+  coder:        ["nvidia/nemotron-3.5-super-vl-120b-a12b", "moonshotai/kimi-k3.1-pro", "qwen/qwen4-35b-a3b"]
+  critic_code:  ["nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
+  vision:       ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "nvidia/nemotron-3.5-lightning-30b-a3b"]
+  router:       ["nvidia/nemotron-3.5-decision-8b", "perplexity-ai/perplexity-decider-v1.3", "nvidia/nemotron-3.5-lightning-30b-a3b"]
   summarizer:   ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-lightning-30b-a3b"]
-  embed:        ["nvidia/embed-qa-4", "nvidia/nemotron-3.5-embed-8b", "local:hashing-embed"]
+  embed:        ["nvidia/llama-3.2-nv-embedqa-1b-v2", "snowflake/arctic-embed-l", "local:hashing-embed"]
+  # Parameter payload PER-MODEL (w6): digabung ke request chat; max_tokens_cap
+  # memotong max_tokens pemanggil agar tidak melampaui batas model (400 error).
+  # Ultra: sampel resmi memakai chat_template_kwargs {thinking: true} + 16384.
+  # Omni: sampel resmi memakai reasoning_budget + max_tokens 65536 (dipatok 16384
+  # agar loop worker tetap lincah).
+  model_params:
+    "nvidia/nemotron-3-ultra-550b-a55b":
+      chat_template_kwargs: { thinking: true }
+      max_tokens_cap: 16384
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning":
+      reasoning_budget: 4096
+      max_tokens_cap: 16384
   asset_2d:     ["pollinations:black-forest-labs/flux.1-schnell", "pollinations:black-forest-labs/flux.1-dev"]
   asset_3d:     ["local:blender_mcp_geometry_nodes", "local:primitive_mesh"]
   asset_video:  ["local:blender_camera_rig_ffmpeg", "local:ffmpeg_slideshow"]
@@ -113,7 +142,7 @@ agent_model_map:
     priority: "VIP"
   head_research:
     primary: "nvidia/nemotron-3.5-super-vl-120b-a12b"
-    fallback: ["qwen/qwen4-35b-a3b"]
+    fallback: ["qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
     priority: "TINGGI"
   head_engineering:
     primary: "moonshotai/kimi-k3.1-pro"
@@ -121,28 +150,27 @@ agent_model_map:
     priority: "TINGGI"
   head_game_assets:
     primary: "nvidia/nemotron-3.5-super-vl-120b-a12b"
-    fallback: ["qwen/qwen4-35b-a3b"]
+    fallback: ["qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
     priority: "TINGGI"
   head_qa_sre:
     primary: "qwen/qwen4-35b-a3b"
-    fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+    fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b", "moonshotai/kimi-k3.1-pro"]
     priority: "TINGGI"
   worker_research_1:
     primary: "nvidia/nemotron-3.5-super-vl-120b-a12b"
-    fallback: ["qwen/qwen4-35b-a3b"]
+    fallback: ["qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
     priority: "MENENGAH"
   worker_research_2:
     primary: "qwen/qwen4-35b-a3b"
-    fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b"]
+    fallback: ["nvidia/nemotron-3.5-lightning-30b-a3b", "moonshotai/kimi-k3.1-pro"]
     priority: "MENENGAH"
-  # OPTIMIZED: worker_coder upgrade ke Nemotron-3.5-Super-VL-120B untuk 3D/Blender complex
   worker_coder_1:
     primary: "nvidia/nemotron-3.5-super-vl-120b-a12b"
-    fallback: ["qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro"]
+    fallback: ["moonshotai/kimi-k3.1-pro", "qwen/qwen4-35b-a3b"]
     priority: "TINGGI"
   worker_coder_2:
     primary: "qwen/qwen4-35b-a3b"
-    fallback: ["nvidia/nemotron-3.5-super-vl-120b-a12b"]
+    fallback: ["moonshotai/kimi-k3.1-pro", "nvidia/nemotron-3.5-super-vl-120b-a12b"]
     priority: "TINGGI"
   worker_asset_2d:
     primary: "pollinations:black-forest-labs/flux.1-schnell"
@@ -162,7 +190,7 @@ agent_model_map:
     priority: "MENENGAH"
   worker_vision_qa:
     primary: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
-    fallback: ["nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b"]
+    fallback: ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-lightning-30b-a3b"]
     priority: "MENENGAH"
   worker_librarian:
     primary: "nvidia/nemotron-3.5-lightning-30b-a3b"
@@ -217,8 +245,8 @@ queues:                             # OPTIMIZED AGGRESSIVE: lane priority lebih 
   starvation_floor_pct: 15          # OPTIMIZED: floor lebih tinggi
   aging_per_10min: 0.15             # OPTIMIZED: aging lebih cepat
 
-local_resources:                    # OPTIMIZED AGGRESSIVE: resource lebih longgar
-  heavy_semaphore: 4                # OPTIMIZED: 4 worker berat paralel
+local_resources:                    # Resource Guard (ARCH §6.7)
+  heavy_semaphore: 3                # 3 job berat paralel (blender ~1.5-3 GB/job; 4 aman hanya di RAM >= 32 GB)
   jobs: [blender, sandbox_exec, ffmpeg, local_embed, local_tts]
   hard_timeouts: { blender_s: 2400, sandbox_s: 900, ffmpeg_s: 1800 }
   reaper_interval_s: 90             # OPTIMIZED: reaper lebih jarang
@@ -245,9 +273,10 @@ memory:
     compress_at_pct_window: 80
     rollup_max_bullets: 10
   semantic_cache:
-    similarity_gate: 0.92           # OPTIMIZED AGGRESSIVE: sangat agresif untuk hemat API
-    ttl_hours: 48                   # OPTIMIZED: cache lebih lama
-    audit_sample_pct: 3             # OPTIMIZED: audit lebih jarang
+    similarity_gate: 0.95           # w6: 0.92 terlalu longgar (cache hit salah = jawaban salah);
+                                     # 0.98 terlalu ketat (hemat API minim); 0.95 = titik seimbang
+    ttl_hours: 48
+    audit_sample_pct: 5
 
 skills:
   root: "skills/"
@@ -373,3 +402,31 @@ maintenance:                        # OPTIMIZED AGGRESSIVE: maintenance lebih se
   skill_author_interval_s: 3600     # OPTIMIZED: auto-authoring tiap 1 jam
   run_on_winddown: true             # sekali saat wind-down sesi
   max_tasks_per_run: 6              # OPTIMIZED: lebih banyak task per run
+
+# ============ ENSEMBLES & TEST-TIME COMPUTE (w6 — "Astra-class" layer) ============
+# Teknik menaikkan kualitas agregat SWARM model gratis mendekati frontier model
+# tunggal (target gap: GPT-6.3 Astra, Vals Index 71.74%):
+#  - cross-model GoT      : 3 cabang dekomposisi memakai MODEL BERBEDA (diversitas
+#                           model > diversitas prompt; inti Mixture-of-Agents)
+#  - multi-judge voting   : vote kandidat oleh hakim berbeda, mayoritas (anti-bias)
+#  - self-consistency     : n sampel jawaban terstruktur + mayoritas kanonik
+#  - MoA                  : layer-1 beberapa model menjawab -> layer-2 synthesizer
+#                           menggabungkan jawaban terbaik (paper MoA: +signifikan
+#                           pada AlpacaEval/MMLU dengan model terbuka saja)
+#  - reflexion coder      : kegagalan pytest diputar balik ke model dengan
+#                           instruksi kritik-diri sebelum requeue (hemat siklus)
+#  - complexity routing   : decision-8b mengklasifikasi kompleksitas misi ->
+#                           kebijakan berbeda (mudah: 1 sampel murah; sulit:
+#                           banyak sampel + MoA + debate)
+ensembles:
+  enabled: true
+  got_cross_model: true             # cabang GoT: orchestrator / coder / worker chains
+  vote_judges: 3                    # hakim vote: distinct role chain (mayoritas)
+  coder_reflexion_passes: 1         # ronde kritik-diri in-worker sebelum E-LOC-02
+  moa_enabled: true                 # mixture-of-agents pada node riset sulit
+  complexity_gate: true             # klasifikasi kompleksitas di intake
+  policy:
+    easy:     { n_samples: 1, debate: false, moa: false }
+    medium:   { n_samples: 1, debate: true,  moa: false }
+    hard:     { n_samples: 2, debate: true,  moa: true }
+    critical: { n_samples: 3, debate: true,  moa: true }
