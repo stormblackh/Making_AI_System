@@ -404,7 +404,7 @@ class ControlCenter:
         """Jalankan ``plan`` lalu ``run latest`` sebagai subprocess CLI baru.
 
         Jalur produksi penuh tetap berlaku (guardrail input + backpressure di
-cmd_plan; seluruh observability di cmd_run). cwd/MAIS_ROOT dipatok ke
+        cmd_plan; seluruh observability di cmd_run). cwd/MAIS_ROOT dipatok ke
         root SSOT supaya PathJail subprocess konsisten dengan server UI.
         """
         argv_root = str(self._settings.root)
