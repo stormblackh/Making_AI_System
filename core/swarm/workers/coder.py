@@ -9,7 +9,7 @@ Alur run_task:
      -> E-SW-03 + event ``path_violation`` (severity security);
   3. tulis file via PathJail (atomik);
   4. sandbox menjalankan pytest sungguhan: runner
-     ``import pytest, sys\nsys.exit(pytest.main(["-q", "../<test>", ...]))``
+     ``import pytest, sys\\nsys.exit(pytest.main([\"-q\", \"../<test>\", ...]))``
      (cwd anak sandbox adalah subdirektori sbx_<uid> di bawah workdir, sehingga
      file test dirujuk relatif satu tingkat ke atas). Plugin autoload pytest
      dimatikan di runner: plugin entry-point pihak-ketiga membuat thread yang
@@ -106,7 +106,7 @@ def _pytest_runner(test_paths: list[str]) -> str:
     """Susun kode runner pytest untuk sandbox (pola sah W3-a, lolos gerbang statis).
 
     Anak sandbox ber-cwd di ``<workdir>/sbx_<uid>`` sedangkan file test berada
-    satu tingkat di atasnya, sehingga tiap file dirujuk ``"../<path>"``.
+    satu tingkat di atasnya, sehingga tiap file dirujuk ``\"../<path>\"``.
     PYTEST_DISABLE_PLUGIN_AUTOLOAD wajib: plugin entry-point pihak-ketiga
     membuat thread dan langsung SIGABRT under RLIMIT_NPROC=max_procs
     (E-LOC-05); verifikasi hanya butuh pytest inti.
@@ -117,11 +117,11 @@ def _pytest_runner(test_paths: list[str]) -> str:
     """
     args = ", ".join(json.dumps(f"../{p}") for p in test_paths)
     return (
-        "import os\n"
-        'os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"\n'
-        "import sys\n"
-        "sys.dont_write_bytecode = True\n"
-        "import pytest\n"
+        "import os\\n"
+        'os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"\\n'
+        "import sys\\n"
+        "sys.dont_write_bytecode = True\\n"
+        "import pytest\\n"
         f'sys.exit(pytest.main(["-q", {args}]))'
     )
 
@@ -181,7 +181,7 @@ class CoderWorker(BaseWorker):
         """Satu ronde perencanaan kode (awal atau reflexion w6 dengan feedback)."""
         user_prompt = self._task_prompt(task)
         if feedback:
-            user_prompt = f"{feedback}\n\n{user_prompt}"
+            user_prompt = f"{feedback}\\n\\n{user_prompt}"
         result = await gate.generate(
             CodePlan,
             [
@@ -289,10 +289,10 @@ class CoderWorker(BaseWorker):
                     break  # kandidat ini lulus -> jadikan hasil ronde
                 detail = sbx.blocked_reason or f"exit {sbx.exit_code}"
                 tail = (
-                    f"{sbx.stdout_tail}\n{sbx.stderr_tail}".strip()
+                    f"{sbx.stdout_tail}\\n{sbx.stderr_tail}".strip()
                    [:FAIL_OUTPUT_MAX_CHARS]
                 )
-                details.append(f"sandbox {detail}\n{tail}")
+                details.append(f"sandbox {detail}\\n{tail}")
             if passed:
                 break  # lulus -> lanjut artefak
             if not details:
@@ -302,7 +302,7 @@ class CoderWorker(BaseWorker):
                 )
             # semua kandidat gagal -> reflexion dengan gabungan kegagalan
             if reflexion_budget <= 0:
-                return _fail(task, "E-LOC-02", "\n---\n".join(details))
+                return _fail(task, "E-LOC-02", "\\n---\\n".join(details))
             reflexion_budget -= 1
             await self.ctx.events.alog(
                 "coder_reflexion",
@@ -310,8 +310,8 @@ class CoderWorker(BaseWorker):
                 {"node_id": task.node_id, "detail": details[-1][:200]},
             )
             feedback = (
-                "PERCOBAAN SEBELUMNYA GAGAL di sandbox pytest.\n"
-                f"Hasil terakhir: {details[-1]}\n\n"
+                "PERCOBAAN SEBELUMNYA GAGAL di sandbox pytest.\\n"
+                f"Hasil terakhir: {details[-1]}\\n\\n"
                 "Kritik diri dulu: temukan akar masalahnya (bug logika? import "
                 "salah? asumsi test salah?), lalu tulis versi KORREKSI lengkap — "
                 "file yang sama ditulis ulang utuh, jangan patch parsial."
@@ -367,16 +367,16 @@ class CoderWorker(BaseWorker):
             f"Brief node: {pack.node_brief}",
         ]
         if task.acceptance_criteria:
-            lines.append("Acceptance:\n- " + "\n- ".join(task.acceptance_criteria))
+            lines.append("Acceptance:\\n- " + "\\n- ".join(task.acceptance_criteria))
         if pack.prior_verdicts:
             lines.append(
-                "Masukan percobaan sebelumnya (perbaiki daftar ini):\n"
-                + "\n".join(pack.prior_verdicts)
+                "Masukan percobaan sebelumnya (perbaiki daftar ini):\\n"
+                + "\\n".join(pack.prior_verdicts)
             )
         if pack.memory_hits:
-            lines.append("Memori relevan:\n" + "\n".join(pack.memory_hits))
+            lines.append("Memori relevan:\\n" + "\\n".join(pack.memory_hits))
         if pack.file_refs:
             lines.append("File tersedia: " + ", ".join(f.path for f in pack.file_refs))
         if task.skill_refs:
             lines.append("Skill relevan: " + ", ".join(task.skill_refs))
-        return "\n\n".join(lines)
+        return "\\n\\n".join(lines)

@@ -11,7 +11,7 @@ Pipeline per model dalam chain (E-API-01/02/04/11):
      key dead (E-API-05); 4xx lain -> tanpa retry, model berikutnya (§8.1).
   e. chain habis -> AllModelsFailed (partial terakhir disimpan bila ada).
 
-SETELAH percobaan dicatat ke llm_calls (id ULID, key_idx — bukan nilai key,
+SETIAP percobaan dicatat ke llm_calls (id ULID, key_idx — bukan nilai key,
 tokens, http_status, error_code, latency_ms, attempt, started/finished_at).
 Semua delay (jitter gap, backoff) injectable via sleep_fn agar test cepat.
 """
