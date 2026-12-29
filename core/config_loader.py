@@ -513,6 +513,28 @@ class EnsemblesCfg(BaseModel):
     policy: dict[str, EnsemblePolicyEntryCfg] = Field(default_factory=dict)
 
 
+class UiCfg(BaseModel):
+    """Control Center — server UI lokal (``ui/control_center.py``, ``mais ui``).
+
+    Server stdlib asyncio (pola ``prometheus_client``) tanpa dependensi baru:
+    REST + SSE + static SPA. ``host`` SELALU loopback — UI hanya membaca state
+    lokal; misi baru dijalankan sebagai subprocess ``core.main_entry plan/run``
+    (guardrail + backpressure tetap di jalur produksi, bukan pintu belakang).
+    """
+
+    enabled: bool = True
+    host: str = "127.0.0.1"
+    port: int = 8787
+    open_on_start: bool = True
+    events_poll_s: float = 1.0
+    sse_heartbeat_s: float = 15.0
+    max_events: int = 300
+    max_missions: int = 100
+    max_llm_calls: int = 500
+    max_body_bytes: int = 16384
+    goal_max_chars: int = 2000
+
+
 class PathsCfg(BaseModel):
     workspace: str = "workspace/"
     state_db: str = "state/mais.db"
@@ -548,6 +570,7 @@ class Settings(BaseModel):
     backpressure: BackpressureCfg = Field(default_factory=BackpressureCfg)
     maintenance: MaintenanceCfg = Field(default_factory=MaintenanceCfg)
     ensembles: EnsemblesCfg = Field(default_factory=EnsemblesCfg)
+    ui: UiCfg = Field(default_factory=UiCfg)
 
     root: Path = Field(exclude=True, default_factory=project_root)
 
