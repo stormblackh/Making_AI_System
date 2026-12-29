@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="hex" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.62">
+      <stop offset="0" stop-color="#16324a"/>
+      <stop offset="1" stop-color="#0a0d13"/>
+    </radialGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="15" fill="url(#glow)" stroke="#1f2634" stroke-width="1.5"/>
+  <path d="M32 7 55 20v24L32 57 9 44V20z" fill="none" stroke="url(#hex)" stroke-width="3.4" stroke-linejoin="round"/>
+  <circle cx="32" cy="31.5" r="6" fill="#22d3ee"/>
+  <g fill="#a78bfa">
+    <circle cx="16.5" cy="22.5" r="3.1"/>
+    <circle cx="47.5" cy="22.5" r="3.1"/>
+    <circle cx="16.5" cy="40.5" r="3.1"/>
+    <circle cx="47.5" cy="40.5" r="3.1"/>
+    <circle cx="32" cy="14.5" r="2.6"/>
+    <circle cx="32" cy="48.5" r="2.6"/>
+  </g>
+  <g stroke="#7dd3fc" stroke-width="1.5" opacity="0.85">
+    <path d="M32 31.5 16.5 22.5M32 31.5l15.5-9M32 31.5l-15.5 9M32 31.5l15.5 9"/>
+    <path d="M32 25.5v-8.4M32 37.5v8.4" opacity="0.55"/>
+  </g>
+</svg>
