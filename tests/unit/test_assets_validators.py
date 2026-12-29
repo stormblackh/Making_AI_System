@@ -125,8 +125,8 @@ def test_vision_rubric_payload(settings: Settings) -> None:
     assert payload["images"] == [str(p) for p in imgs]
     assert payload["rubric"] == rubric
     assert payload["max_score"] == sum(rubric.values())
-    # Rubrik SSOT default: 4 kriteria x 3 = 12 (pass_threshold 8 dari 12).
-    assert payload["max_score"] == 12
+    # Rubrik SSOT (anti-brittle w6): max = jumlah nilai rubric dari config.
+    assert payload["max_score"] == sum(rubric.values())
 
 
 def test_asset_error_attributes() -> None:

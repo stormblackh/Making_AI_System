@@ -35,8 +35,9 @@ from tests.conftest import build_sse
 
 RAW_GOAL = "tulis util CLI fizzbuzz + test pytest"
 
-# Protokol LLM stateful: tepat 9 panggilan chat (fase plan 6 + fase run 3).
-N_CHAT_CALLS = 6 + 3
+# Protokol LLM stateful: 12 panggilan chat — plan 9 (intake+clarify+complexity
+# w6.1+3 GoT+3 hakim vote multi-judge w6) + run 3 (coder+audit critic+auditor qa).
+N_CHAT_CALLS = 9 + 3
 
 FIZZBUZZ_PY = '''\
 def fizzbuzz(n: int) -> str:
@@ -167,12 +168,18 @@ def build_responses() -> list[str]:
         "evidence": ["sandbox pytest exit 0"],
     }
     got = json.dumps(_got_plan())  # 3 cabang GoT menerima kandidat sama
+    complexity = {"complexity": "medium", "reason": "misi dua node sederhana"}
+    # w6: vote multi-judge (3 hakim model beda) -> 3 respons vote berurutan;
+    # w6.1: classify_complexity jalan SETELAH clarify (gate SSOT aktif).
     return [
         json.dumps(intake),
         json.dumps(clarify),
+        json.dumps(complexity),
         got,
         got,
         got,
+        json.dumps(vote),
+        json.dumps(vote),
         json.dumps(vote),
         json.dumps(code_plan),
         json.dumps(audit),  # critic audit node code
@@ -222,6 +229,7 @@ async def test_misi_fizzbuzz_end_to_end(
     dag = DagRepo(db)
     assert outcome.node_count >= 2
     assert outcome.est_tokens > 0
+    assert outcome.complexity == "medium"  # w6.1: classify via router (mock)
     assert dag.is_acyclic(mission_id)
     nodes = dag.nodes_by_mission(mission_id)
     assert [str(n["node_type"]) for n in nodes] == ["code", "qa"]
