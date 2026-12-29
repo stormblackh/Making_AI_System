@@ -11,7 +11,7 @@ Pipeline per model dalam chain (E-API-01/02/04/11):
      key dead (E-API-05); 4xx lain -> tanpa retry, model berikutnya (§8.1).
   e. chain habis -> AllModelsFailed (partial terakhir disimpan bila ada).
 
-SETIAP percobaan dicatat ke llm_calls (id ULID, key_idx — bukan nilai key,
+SETELAH percobaan dicatat ke llm_calls (id ULID, key_idx — bukan nilai key,
 tokens, http_status, error_code, latency_ms, attempt, started/finished_at).
 Semua delay (jitter gap, backoff) injectable via sleep_fn agar test cepat.
 """
@@ -339,11 +339,19 @@ class NimEngine:
     # ================================================================ util
 
     async def list_models(self) -> list[str]:
-        """GET {base}{probe.models_endpoint} dengan key pertama (health_check)."""
+        """GET {base}{probe.models_endpoint} dengan key pertama (health_check).
+
+        w6.2: key kosong (keys.env belum diisi) -> HttpCallError(0) dengan
+        pesan jelas — sebelumnya httpx melempar "Illegal header value"
+        yang membingungkan di pengalaman first-run.
+        """
         base = self.settings.nim.base_urls.chat.rstrip("/")
         url = f"{base}{self.settings.nim.probe.models_endpoint}"
+        key = self.pool.key(1)
+        if not key:
+            raise HttpCallError(0, "tanpa key NIM — isi config/keys.env dulu")
         resp = await self._client.get(
-            url, headers={"Authorization": f"Bearer {self.pool.key(1)}"}
+            url, headers={"Authorization": f"Bearer {key}"}
         )
         if resp.status_code != 200:
             raise HttpCallError(resp.status_code, resp.text[-300:])
