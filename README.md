@@ -2,7 +2,7 @@
 
 Sistem AI Multi-Agent Swarm otonom yang berjalan **lokal di satu laptop**, memproduksi tiga kelas output — **kode**, **riset**, dan **aset game (2D / 3D / video / audio)** — berbasis NVIDIA NIM (LLM/VLM/embedding), Pollinations.ai (2D image FLUX), edge-tts (TTS neural lokal), Blender headless (Geometry Nodes + PBR), dan FFmpeg.
 
-**Status: Fase 0–6 + inti Fase 8 (guardrails, observability eksternal, bulkhead/backpressure, maintenance berkala) TERIMPLEMENTASI dan teruji — 478 unit/contract/chaos test hijau (100% offline), ruff + mypy bersih (0 error, 117 file source), 117 file source (~19.980 baris) + 67 file test (~14.000 baris), CI GitHub Actions aktif (ruff → mypy → pytest).** Misi kode end-to-end terbukti: plan → DAG → worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed** — kini dengan proteksi penuh jalur produksi (guard input/output, admission backpressure, bulkhead per lane). Sisa pekerjaan (validasi API nyata, soak 12-jam, verifikasi NemoGuard dengan model nyata) dirinci di [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+**Status: Fase 0–6 + inti Fase 8 + lapisan w6–w6.2 (katalog NIM terverifikasi langsung; ensembel test-time-compute: cross-model GoT / multi-judge vote / MoA / reflexion / best-of-N; routing kompleksitas + eskalasi adaptif; konsensus visual & auditor) TERIMPLEMENTASI dan teruji — 517 unit/contract/chaos test hijau (100% offline), ruff + mypy bersih (0 error, 119 file source), CI GitHub Actions aktif (ruff → mypy → pytest).** Misi kode end-to-end terbukti: plan → DAG → worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed** — kini dengan proteksi penuh jalur produksi (guard input/output, admission backpressure, bulkhead per lane). Sisa pekerjaan (validasi API nyata, soak 12-jam, verifikasi NemoGuard dengan model nyata) dirinci di [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ---
 
@@ -36,8 +36,11 @@ chmod 600 config/keys.env
 # 3. Preflight (cek Python>=3.11, ffmpeg, disk, RAM, endpoint, keys)
 bash tools/preflight.sh
 
-# 4. Validasi endpoint + katalog model (probe mengonfirmasi slug di config)
-python -m tools.probe_endpoints
+# 4. Validasi endpoint + katalog model
+python -m tools.probe_endpoints            # manifest /models per key
+python -m tools.probe_endpoints --live     # w6: 1 panggilan NYATA per model
+                                           # (chat 1-token + embed ping) — jawab
+                                           # definitif "bisa dipakai atau tidak"
 ```
 
 > **Semua tuning ada di `config/swarm_config.yaml` (SSOT)** — jumlah agen, ID model + fallback chain, timeout, threshold, ladder. Tidak ada hardcode di `.py`.
@@ -62,14 +65,18 @@ python scripts/watchdog_main.py --heartbeat memory/session/<run_id>/main_heartbe
     --command "python -m core.main_entry run latest" --interval 30
 python -m tools.chaos zombie               # skenario chaos manual (429_storm|zombie|crash_recovery)
 python -m tools.bench --hours 24 --export  # soak ter-simulasi → CSV logs/report/
+python -m tools.eval --mode single,sc,moa   # w6.1: akurasi single vs
+                                            # self-consistency vs MoA (12 soal
+                                            # penalaran; laporan logs/report/)
 ```
 
 ## Arsitektur Singkat
 
 ```
 1 kalimat ide
-   └─ Supreme Orchestrator (intake → clarify ≤2 ronde → GoT 3 kandidat → voting
-        critic → DAG acyclic+budget → emit → dispatch)
+   └─ Supreme Orchestrator (intake → clarify ≤2 ronde → GoT 3 kandidat
+        CROSS-MODEL w6 (orchestrator/coder/worker chains) → voting
+        MULTI-JUDGE (3 hakim, mayoritas) → DAG acyclic+budget → emit → dispatch)
         └─ Scheduler lane (control 5 > critic 3 > worker_chat 2 > worker_media 1;
              aging + starvation floor 10%/5 menit)
              ├─ Workers: research / coder(+sandbox pytest asli) / asset_2d / asset_3d
@@ -79,6 +86,9 @@ python -m tools.bench --hours 24 --export  # soak ter-simulasi → CSV logs/repo
              │           4 sudut, fallback rubrik statistik) — debate depth ≤ 2 →
              │           arbitrator murah (chain router)
              ├─ NIM mesh: 5-key pool LRU + AIMD limiter + circuit breaker + jitter
+  │           + model_params per-model (thinking/reasoning_budget/cap) w6
+  ├─ Ensembles w6: best_of_n / self_consistency / MoA / complexity routing
+  │           (pustaka core/nimmesh/ensembles.py; gagal-aman ke jalur tunggal)
              ├─ LocalGuard: semaphore 2 job berat, reaper zombie, sandbox (netdeny
              │              sitecustomize + static gate + RLIMIT), reswatch RAM/disk/termal
              ├─ Memory 3 lapis: episodic+vektor (decay τ=14d) / semantic cache
@@ -127,13 +137,13 @@ skills/                    # 7 seed SKILL.md + index.yaml + _auto/ (auto-authori
 deploy/                    # docker-compose prometheus+grafana+jaeger + provisioning
 tools/                     # preflight.sh, probe_endpoints.py, chaos.py, bench.py
 scripts/                   # watchdog_main.py, reset_state.py, setup_env.sh
-tests/                     # 67 file: unit/ + chaos/ — 478 test, semua offline
+tests/                     # 70 file: unit/ + chaos/ — 517 test, semua offline
 ```
 
 ## Testing
 
 ```bash
-python -m pytest tests/ -q        # 478 passed (unit + chaos, TANPA jaringan)
+python -m pytest tests/ -q        # 503 passed (unit + chaos, TANPA jaringan)
 ruff check .                      # 0 error
 python -m mypy core/ tools/ mcp/ ui/ scripts/ assets/   # 0 error
 python -m tools.chaos 429-storm   # skenario chaos manual
@@ -168,7 +178,8 @@ Dashboard Grafana "MAIS" (8 panel: RPM/latency/error per model, queue per lane, 
 11. **Preflight**: disk < 20 GB / RAM < 8 GB = WARN (tidak fatal) supaya dev di sandbox kecil tetap lolos; promosikan ke fatal di laptop target.
 12. **`llm_calls.task_id` tidak pernah diisi worker** (baris antrean transien; FK) — hanya `mission_id`; task_id dipakai untuk idempotensi `retries`/`artifacts`.
 13. **~~`core/swarm/pool.py` 549 baris~~ TERPECAHKAN di W5**: kini 378 baris — debate diekstrak ke `core/swarm/debate.py`, pabrik worker/critic ke `core/swarm/divisions.py`, `build_task` ke `core/swarm/worker_base.py`, adapter maintenance ke `core/swarm/maintenance.py`.
-14. **Guardrails memakai detektor heuristik offline** (akurasi korpus internal 110 sampel = 100% / FP 0) + **integrasi model NIM opsional** (w5.2, pola NemoGuard JailbreakDetect): `core/guardrails/nemoguard.py` menggabungkan skor model probabilistik-OR dengan skor heuristik di `GuardPipeline.check_input` (SSOT `guardrails.nemoguard`, default OFF; model gagal/offline → heuristik tetap memutuskan, keputusan tidak pernah bergantung pada ketersediaan model). Verifikasi dengan model nyata menunggu API key; slug default `nvidia/nemoguard-jailbreak-detect-v1` dikonfirmasi via `python -m tools.probe_endpoints`.
+15. **Chain embed & slug guard diganti hasil verifikasi katalog w6/w6.2**: `nvidia/embed-qa-4` (404) dan `nvidia/nemotron-3.5-embed-8b` (download-only) diganti `nvidia/llama-3.2-nv-embedqa-1b-v2` → `snowflake/arctic-embed-l` → `local:hashing-embed`; slug nemoguard fiktif diganti `nvidia/llama-3.1-nemoguard-8b-content-safety`. Lihat RESEARCH_DEEP_DIVE §7.1.
+14. **Guardrails memakai detektor heuristik offline** (akurasi korpus internal 110 sampel = 100% / FP 0) + **integrasi model NIM opsional** (w5.2, pola NemoGuard JailbreakDetect): `core/guardrails/nemoguard.py` menggabungkan skor model probabilistik-OR dengan skor heuristik di `GuardPipeline.check_input` (SSOT `guardrails.nemoguard`, default OFF; model gagal/offline → heuristik tetap memutuskan, keputusan tidak pernah bergantung pada ketersediaan model). Slug diverifikasi katalog 29 Des 2026: `nvidia/llama-3.1-nemoguard-8b-content-safety` (Free Endpoint deprecated — heuristik tetap primus); validasi panggilan nyata via `python -m tools.probe_endpoints --live`.
 
 ## Lisensi
 

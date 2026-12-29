@@ -276,3 +276,130 @@ Arsitektur yang diusulkan mengganti GenAI NIM yang error 404 dengan solusi lokal
 ---
 
 *Dokumen ini adalah riset teknis mendalam yang mendukung ARCHITECTURE.md. Tidak ada kode .py yang ditulis.*
+
+---
+
+## 7. Riset w6 (28 Des 2026) — Verifikasi NIM + Gap GPT-6.3 Astra + Lapisan Ensemble
+
+### 7.1 Verifikasi Langsung Katalog build.nvidia.com (28 Des 2026)
+
+Seluruh slug dikonfirmasi langsung ke halaman model + katalog publik + agregator
+free-tier (itsfree.ai). Hasil per 28 Des 2026:
+
+| Slug | Status hosted gratis | Catatan |
+|------|---------------------|---------|
+| `nvidia/nemotron-3.5-super-vl-120b-a12b` | ✅ Free Endpoint | VLM agentic/coding/tool-call; early-access reasoning |
+| `nvidia/nemotron-3-ultra-550b-a55b` | ✅ Free Endpoint | 561B hybrid Mamba-Transformer MoE, 1M ctx; **structured output TIDAK didukung**; sampel resmi `chat_template_kwargs {"thinking": true}` + `max_tokens 16384`; stream memuat `reasoning_content` |
+| `nvidia/nemotron-3.5-lightning-30b-a3b` | ✅ Free Endpoint | MoE 30B-A3B tercepat; structured output ✅ |
+| `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | ✅ Free Endpoint | omni (video+audio+image+text); sampel `reasoning_budget 16384`, `max_tokens 65536`; structured output TIDAK didukung |
+| `moonshotai/kimi-k3.1-pro` | ✅ Free Endpoint | Terminal-Bench 4.0 65.7% (§1) |
+| `minimaxai/minimax-m3.1-flash` | ✅ Free Endpoint | cepat, hemat |
+| `perplexity-ai/perplexity-decider-v1.3` | ✅ Free Endpoint | model keputusan/routing |
+| `nvidia/nemotron-3.5-decision-8b` | ✅ Free Endpoint | klasifikasi/routing/scoring terstruktur |
+| `nvidia/llama-3.2-nv-embedqa-1b-v2` | ✅ Free Endpoint | embedding retrieval — **primary embed w6** |
+| `snowflake/arctic-embed-l` | ✅ Free Endpoint | fallback embed |
+| `qwen/qwen4-35b-a3b` | ✅ **Diverifikasi panggilan nyata oleh pemilik repo** (29 Des 2026) | structured output + function calling + reasoning, 1M ctx; workhorse w6.1 (render tag halaman tidak konsisten — panggilan sukses menang) |
+| `nvidia/embed-qa-4` | ❌ Halaman 404 | **dibuang** (slug lama mati) |
+| `nvidia/nemotron-3.5-embed-8b` / `-1b` | ❌ Download-only (tanpa hosted gratis) | **dibuang** — inilah salah-konfigurasi w5: memori 3-lapis selalu jatuh diam-diam ke hashing 512-dim lokal |
+| `nvidia/nemoguard-jailbreak-detect-v1` | ❌ Tidak ditemukan | diganti `nvidia/llama-3.1-nemoguard-8b-content-safety` — slug yang BENAR-BENAR ada di katalog (koreksi w6.2: klaim awal "content-control" ternyata 404; Free Endpoint ADA namun berstatus deprecated — heuristik tetap primus) |
+
+Batas free tier (forum NVIDIA, Des 2026): **40 RPM/key/model, tanpa billing per
+token**; kenaikan RPM tidak bisa diminta di free tier. Implikasi: 5 key → 200
+RPM agregat; limiter AIMD + gap jitter tetap primer.
+
+**Kesalahan interpretasi lama yang DIPERBAIKI w6:**
+1. "Ada di katalog = bisa dipakai" → SALAH: `nemotron-3.5-embed-8b` terdaftar
+   tetapi download-only. Solusi: `tools.probe_endpoints --live` melakukan 1
+   panggilan nyata per model (chat 1-token + embed ping) — manifest saja tidak
+   cukup. Exit code 2 = manifest OK tapi panggilan nyata gagal.
+2. "Timeout = model jelek" → SALAH: model thinking (Ultra/Omni) menghasilkan
+   `reasoning_content` menit-jumlah. Solusi: adapter mengumpulkan
+   `reasoning_content` (keepalive stream + data diagnostik) dan timeout
+   disesuaikan (read 240 s, idle 120 s, max 420 s).
+3. `max_tokens` besar = lebih baik → SALAH: 24000 melampaui batas beberapa
+   model (400). Solusi: `models.model_params` per-model `max_tokens_cap` +
+   merge kwargs (thinking/budget) — nilai dari sampel resmi tiap model.
+
+### 7.2 Target Gap: GPT-6.3 Astra (OpenAI, 11 Des 2026)
+
+Model pembanding frontier: rank #1 Vals Index 71.74% (28 benchmark), Artificial
+Analysis Intelligence Index 61 (Max), LLM Leaderboard ~57.24 medium-effort /
+64.03 max. Multi-agent gratis TIDAK akan mengalahkannya pada benchmark
+reasoning murni — tetapi pada **tugas komposit produksi** (kode terverifikasi
+sandbox + aset multi-modality + riset + 12 jam daya tahan) sistem ini punya
+keunggulan struktural yang model tunggal tidak miliki: eksekusi nyata,
+verifikasi nyata, memori lintas-sesi, dan self-healing.
+
+### 7.3 Teknik Test-Time-Compute yang Diimplementasikan (lapisan `ensembles`)
+
+Landasan riset: Self-Consistency (Wang et al. 2022) — mayoritas jawaban setara
+   > satu jawaban greedy; Mixture-of-Agents (Wang et al. 2024) — agregasi lintas
+   model terbuka menaikkan AlpacaEval/MMLU signifikan; best-of-N + verifier;
+   Reflexion (Shinn et al. 2023) — umpan balik kegagalan verbal memperbaiki
+   percobaan berikutnya.
+
+| Teknik | Implementasi w6 | Pemakai |
+|--------|------------------|---------|
+| Cross-model GoT | 3 cabang dekomposisi pakai chain orchestrator/coder/worker | `got_decompose._branch_chains` |
+| Multi-judge vote | 3 hakim chain beda → mayoritas, seri→index terkecil | `got_decompose.vote` |
+| Self-consistency | n sampel terstruktur → mayoritas hash kanonik | `ensembles.self_consistency` |
+| Best-of-N | n draf paralel → hakim JudgeDecision / heuristik utuh-terpanjang | `ensembles.best_of_n` |
+| MoA | layer-1 model beda → synthesizer gabung; gagal synth → layer-1 terpanjang | `ensembles.mixture_of_agents` |
+| Complexity routing | decision-8b klasifikasi easy/medium/hard/critical → kebijakan n_samples/debate/moa | `ensembles.classify_complexity` + `policy_for` |
+| Reflexion coder | kegagalan pytest → prompt kritik-diri → regen in-worker (sebelum requeue pool) | `coder._run` loop |
+| Reasoning capture | `delta.reasoning_content` dikumpulkan + keepalive watchdog | `adapters.chat._consume_sse` |
+
+Prinsip gagal-aman: semua jalur ensemble menurun ke panggilan tunggal bila
+gate off / model gagal / hasil kosong — perilaku pra-w6 tetap sah.
+
+### 7.4 Bug produksi yang ditemukan (dan dipangkas) oleh test w6
+
+1. **Stale `__pycache__`** — reflexion menulis ulang file berukuran sama dalam
+   detik yang sama → pyc lama dianggap valid (invalidasi mtime+size) →
+   sandbox menjalankan bytecode LAMA → "perbaikan tidak pernah lulus".
+   Perbaikan: `sys.dont_write_bytecode` di runner + pembersihan `__pycache__`
+   di bawah workdir node sebelum tiap run sandbox.
+2. **Test tergantung lingkungan** — test "tanpa blender" gagal di laptop yang
+   MEMILIKI blender (pemilik repo!). Perbaikan: injeksi `BlenderCtl` binary
+   mati (`/tidak-ada/...`) — deterministik di mesin mana pun.
+3. **Test mem-hardcode nilai SSOT** — 16 file test rusak karena tuning manual
+   config. Perbaikan: seluruh assertion ambang diturunkan dari `settings`
+   (anti-brittle); E-OBS-03 memakai cermin murni `evaluate()` untuk menghitung
+   tally harapan.
+
+
+### 7.5 Addendum w6.1 (29 Des 2026) — jalan menuju "god of AI" yang jujur
+
+Batas fisis: **tidak ada rekayasa software yang menjamin skor benchmark pihak
+ketiga 100%** (soalnya dibuat pihak lain; model gratis punya langit-langkat
+masing-masing). Yang BISA dimaksimalkan: test-time-compute + verifikasi nyata
++ pengukuran. w6.1 melengkapi rantai penuhnya:
+
+```
+kompleksitas diklasifikasi (decision-8b, saat plan)
+  -> disimpan permanen (migrasi 003)
+  -> kebijakan per worker (SSOT ensembles.policy)
+       hard/critical: auditor = voting mayoritas n-sampel
+                      riset   = MoA terstruktur 3-model + synthesizer
+                      coder   = best-of-N lintas model, sandbox = juri nyata
+  -> diukur (tools/eval.py: single vs sc vs moa, akurasi + biaya)
+```
+
+Momentum kualitas datang dari komponen yang model tunggal frontier tidak
+punya: **verifikasi eksekusi nyata** (pytest/sandbox), gerbang kritis yang
+divote, dan agregasi lintas model. `python -m tools.eval` mengubah klaim
+menjadi angka — jalankan sebelum/sesudah setiap tuning policy.
+
+
+### 7.6 Addendum w6.2 (29 Des 2026) — eskalasi adaptif & koreksi slug
+
+1. **Eskalasi adaptif**: kebijakan ensemble kini fungsi dari (kompleksitas misi,
+   attempt node). Gagal sekali -> +1 sampel; dua kali -> +2 (cap 4, hormati 40
+   RPM). Ini padanan "verifier-escalation": compute ditambah justru pada titik
+   yang terbukti sulit.
+2. **Konsensus visual**: rubrik VLM via self-consistency untuk misi sulit —
+   VLM tunggal mudah halusinasi; mayoritas lintas sampel jauh lebih stabil.
+3. **Koreksi jujur**: slug `content-control` yang saya klaim di w6 ternyata
+   404 — slug terverifikasi adalah `nvidia/llama-3.1-nemoguard-8b-content-
+   safety` (deprecated tapi hidup). Dokumentasi dikalibrasi ulang; default
+   tetap OFF karena heuristik offline-lah yang memutuskan (by design).
