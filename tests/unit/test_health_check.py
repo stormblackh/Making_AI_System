@@ -118,8 +118,9 @@ async def test_probe_missing_model_deprecated(
     make_nim: Any,
 ) -> None:
     """Manifest subset: model hilang → missing + event + model_health berubah."""
-    # OPTIMIZED: pakai qwen4 (di tengah chain coder) bukan kimi (di akhir chain)
-    test_model = "qwen/qwen4-35b-a3b"
+    # w6: kimi ada di tengah chain coder (fallback berikutnya qwen4);
+    # qwen4 kini fallback TERAKHIR chain -> tidak ada suksesor.
+    test_model = "moonshotai/kimi-k3.1-pro"
     manifest = [m for m in nim_needed(settings) if m != test_model]
     engine = make_nim(models_handler(manifest))
     hc = HealthCheck(settings, db, events, engine)
@@ -135,8 +136,8 @@ async def test_probe_missing_model_deprecated(
     assert evs[0]["severity"] == "warn"
     payload = payload_of(evs[0])
     assert payload["model"] == test_model
-    # fallback: model setelah qwen4 di chain coder adalah kimi
-    assert payload["fallback"] == "moonshotai/kimi-k3.1-pro"
+    # fallback: model setelah kimi di chain coder adalah qwen4 (posisi w6)
+    assert payload["fallback"] == "qwen/qwen4-35b-a3b"
 
     row = db.query_one("SELECT * FROM model_health WHERE model=?", (test_model,))
     assert row is not None

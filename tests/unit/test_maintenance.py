@@ -118,9 +118,18 @@ async def test_second_instance_does_not_repeat(settings, db) -> None:
     sched1.due(now=T0)
     await sched1.run_due(now=T0 + settings.maintenance.skill_author_interval_s + 1)
     assert lib.calls == [settings.maintenance.max_tasks_per_run]
+    # w6: waktu "nanti" dihitung dari interval SSOT (anti-brittle tuning):
+    # cukup lama setelah run terakhir agar TIDAK ada job yang due lagi.
+    after = (
+        T0
+        + settings.maintenance.skill_author_interval_s
+        + 1
+        + settings.maintenance.librarian_interval_s
+        - 60
+    )
     sched2 = MaintenanceScheduler(settings, db, librarian=lib)
-    assert sched2.due(now=T0 + 7202) == []
-    report = await sched2.run_due(now=T0 + 7202)
+    assert sched2.due(now=after) == []
+    report = await sched2.run_due(now=after)
     assert report.jobs_run == []
     assert lib.calls == [settings.maintenance.max_tasks_per_run]  # tidak ada ulangan
 

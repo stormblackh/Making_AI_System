@@ -48,10 +48,14 @@ async def test_semaphore_membatasi_konkurensi(settings):
 
 
 async def test_job_mengantri_bila_slot_penuh(settings):
-    """Slot ke-3 menunggu; baru jalan setelah ada pemegang slot yang selesai."""
+    """Job (slot+1) menunggu; baru jalan setelah ada pemegang slot yang selesai.
+
+    w6: jumlah pemegang = heavy_semaphore SSOT (anti-brittle terhadap tuning).
+    """
     guard = ResourceGuard(settings)
     order: list[str] = []
     released = asyncio.Event()
+    n_slots = settings.local_resources.heavy_semaphore
 
     async def holder(tag: str) -> None:
         async with guard.job("ffmpeg"):
@@ -63,16 +67,17 @@ async def test_job_mengantri_bila_slot_penuh(settings):
         async with guard.job("ffmpeg"):
             order.append(f"{tag}-jalan")
 
-    t1 = asyncio.create_task(holder("a"))
-    t2 = asyncio.create_task(holder("b"))
-    await asyncio.sleep(0.02)  # a & b memegang kedua slot
-    t3 = asyncio.create_task(queued("c"))
-    await asyncio.sleep(0.02)  # c masih antri (semaphore penuh)
-    assert guard.depth() == 2
-    assert order == ["a-mulai", "b-mulai"]
+    holders = [
+        asyncio.create_task(holder(chr(ord("a") + i))) for i in range(n_slots)
+    ]
+    await asyncio.sleep(0.02)  # semua holder memegang seluruh slot
+    t3 = asyncio.create_task(queued("z"))
+    await asyncio.sleep(0.02)  # z masih antri (semaphore penuh)
+    assert guard.depth() == n_slots
+    assert order == [f"{chr(ord('a') + i)}-mulai" for i in range(n_slots)]
     released.set()
-    await asyncio.gather(t1, t2, t3)
-    assert order == ["a-mulai", "b-mulai", "a-selesai", "b-selesai", "c-jalan"]
+    await asyncio.gather(*holders, t3)
+    assert order[-1] == "z-jalan"  # queued hanya jalan setelah slot bebas
 
 
 async def test_running_dan_meta_tercatat(settings):

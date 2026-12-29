@@ -74,13 +74,28 @@ async def test_eskalasi_satu_anak_tangga_per_tick_kritis(db, settings, events) -
 async def test_pemicu_disk_dan_antrean(db, settings, events) -> None:
     """Disk kritis dan antrean >= reject_at juga memicu eskalasi."""
     sup_disk = DegradationSupervisor(settings, db, events)
-    assert await sup_disk.tick(snap(disk_percent=95.0)) == "reduce_parallelism"  # > 93
+    assert (
+        await sup_disk.tick(
+            snap(disk_percent=settings.local_resources.disk_critical_pct + 1.0)
+        )
+        == "reduce_parallelism"
+    )  # > critical SSOT
 
     sup_queue = DegradationSupervisor(settings, db, events)
-    assert await sup_queue.tick(snap(queue_total_depth=80)) == "reduce_parallelism"
-    # Zona netral antrean (40 <= depth < 80): tidak kritis, belum pulih —
-    # level bertahan (tidak naik, tidak turun).
-    assert await sup_queue.tick(snap(queue_total_depth=50)) == "reduce_parallelism"
+    assert (
+        await sup_queue.tick(
+            snap(queue_total_depth=settings.backpressure.queue_reject_at)
+        )
+        == "reduce_parallelism"
+    )
+    # Zona netral antrean (watermark <= depth < reject): tidak kritis, belum
+    # pulih — level bertahan (ambang dari SSOT; anti-brittle w6).
+    assert (
+        await sup_queue.tick(
+            snap(queue_total_depth=settings.backpressure.queue_high_watermark + 5)
+        )
+        == "reduce_parallelism"
+    )
     assert await sup_queue.tick(snap(queue_total_depth=5)) == "reduce_parallelism"
     assert await sup_queue.tick(snap(queue_total_depth=5)) == "L0"  # 2 tick sehat
 
@@ -99,7 +114,14 @@ async def test_pulih_setelah_dua_tick_sehat_berturut(db, settings, events) -> No
 async def test_netral_mereset_streak_pemulihan(db, settings, events) -> None:
     """Snapshot netral (antara ambang kritis dan pemulihan) mereset streak."""
     sup = DegradationSupervisor(settings, db, events)
-    netral = snap(ram_available_mb=1000.0)  # antara critical 800 dan floor 1500
+    # zona netral: antara critical dan floor (ambang diambil dari SSOT, w6)
+    netral = snap(
+        ram_available_mb=(
+            settings.local_resources.ram_critical_mb
+            + settings.local_resources.ram_floor_mb
+        )
+        / 2.0
+    )
     await sup.tick(snap(ram_available_mb=100.0))  # → reduce_parallelism
 
     await sup.tick(snap())  # sehat #1
@@ -116,10 +138,11 @@ async def test_koordinasi_bulkhead_dan_backpressure(db, settings, events) -> Non
     kritis = snap(ram_available_mb=100.0)
 
     await sup.tick(kritis)  # reduce_parallelism
-    assert bm.slots("worker_chat") == 2  # 4 × 0.5
-    assert bm.slots("control") == 2  # round(3 × 0.5)
-    assert bm.slots("critic") == 1
-    assert bm.slots("worker_media") == 1  # floor 1 slot
+    pl = settings.bulkhead.per_lane_slots
+    assert bm.slots("worker_chat") == max(1, round(pl["worker_chat"] * 0.5))
+    assert bm.slots("control") == max(1, round(pl["control"] * 0.5))
+    assert bm.slots("critic") == max(1, round(pl["critic"] * 0.5))
+    assert bm.slots("worker_media") == max(1, round(pl["worker_media"] * 0.5))  # floor 1
     assert bp.reject_non_vip() is False
 
     await sup.tick(kritis)  # freeze_media
@@ -134,11 +157,13 @@ async def test_koordinasi_bulkhead_dan_backpressure(db, settings, events) -> Non
     assert bp.reject_non_vip() is False
     for _ in range(2):
         await sup.tick(snap())  # freeze_media → reduce_parallelism
-    assert bm.slots("worker_chat") == 2  # masih paralelisme setengah
+    assert bm.slots("worker_chat") == max(
+        1, round(settings.bulkhead.per_lane_slots["worker_chat"] * 0.5)
+    )  # masih paralelisme setengah
     for _ in range(2):
         await sup.tick(snap())  # reduce_parallelism → L0
-    assert bm.slots("worker_chat") == 4  # set_scale(1.0) dipulihkan
-    assert bm.slots("control") == 3
+    assert bm.slots("worker_chat") == settings.bulkhead.per_lane_slots["worker_chat"]
+    assert bm.slots("control") == settings.bulkhead.per_lane_slots["control"]
 
 
 async def test_standalone_tanpa_bulkhead_backpressure(db, settings, events) -> None:
