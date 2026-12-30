@@ -1,10 +1,13 @@
 """api_data — kumpulan data read-only Control Center dari state DB (w7).
 
-Seluruh fungsi MURNI (sinkron, tanpa jaringan, tanpa menulis DB) — dipanggil
-server ``ui/control_center.py`` via ``asyncio.to_thread``. DB belum siap /
-tabel kosong -> bentuk kosong yang aman (UI tetap tampil, bukan crash).
-Prinsip: UI HANYA MEMBACA state; misi baru tetap lewat subprocess CLI
+Seluruh fungsi MURNI (sinkron, tanpa jaringan) — dipanggil server
+``ui/control_center.py`` via ``asyncio.to_thread``. DB belum siap / tabel
+kosong -> bentuk kosong yang aman (UI tetap tampil, bukan crash). Prinsip:
+UI HANYA MEMBACA state; misi baru tetap lewat subprocess CLI
 ``core.main_entry plan/run`` (guardrail + backpressure jalur produksi).
+
+Satu-satunya pengecualian tulis: ``save_upload`` (lampiran chat dari form,
+disimpan ke ``workspace/uploads`` lewat PathJail, bukan state agen).
 
 Konvensi konten: id/severity/kind apa adanya dari DB; kolom JSON di-decode;
 payload event di-parse bila JSON valid (dict) agar frontend tak perlu parse.
@@ -14,11 +17,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import zipfile
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 from core.config_loader import Settings
-from core.paths import PathViolation, resolve_read
+from core.ids import new_id
+from core.paths import PathViolation, atomic_write_bytes, resolve_read, resolve_write
 from core.state.db import Database
 
 # Ambang jendela agregasi (ikut pola prometheus_client).
@@ -43,6 +50,41 @@ ARTIFACT_TYPES: dict[str, str] = {
     ".md": "text/markdown; charset=utf-8",
     ".txt": "text/plain; charset=utf-8",
 }
+
+# Content-type tambahan khusus lampiran chat upload (kode & arsip & model 3D).
+UPLOAD_TYPES: dict[str, str] = {
+    **ARTIFACT_TYPES,
+    ".py": "text/x-python; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".ts": "text/plain; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".yml": "text/plain; charset=utf-8",
+    ".yaml": "text/plain; charset=utf-8",
+    ".toml": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".log": "text/plain; charset=utf-8",
+    ".sh": "text/plain; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8",
+    ".sql": "text/plain; charset=utf-8",
+    ".stl": "model/stl",
+    ".obj": "model/obj",
+    ".fbx": "application/octet-stream",
+    ".pdf": "application/pdf",
+    ".zip": "application/zip",
+    ".tar": "application/x-tar",
+    ".gz": "application/gzip",
+    ".tgz": "application/gzip",
+    ".bz2": "application/x-bzip2",
+    ".xz": "application/x-xz",
+}
+
+# Ekstensi arsip yang bisa dibuka isiannya (daftar isi untuk panel preview).
+ARCHIVE_SUFFIXES = {".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz"}
+
+# Nama berkas upload: [A-Za-z0-9._-] saja, tanpa path separator.
+_UPLOAD_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+_UPLOAD_ID = re.compile(r"upl_[A-Za-z0-9]+")
 
 
 def _percentile(sorted_values: list[int], pct: float) -> int | None:
@@ -82,7 +124,6 @@ def _db_bytes(settings: Settings, rel: str) -> int:
         except OSError:
             continue
     return total
-
 
 # ------------------------------------------------------------------ status
 
@@ -233,6 +274,11 @@ def mission_detail(
         " FROM artifacts WHERE mission_id=? ORDER BY created_at DESC",
         (mission_id,),
     )
+    artifacts_out = []
+    for art in arts:
+        item = dict(art)
+        item["url"] = f"/api/artifact/{item['id']}/file"
+        artifacts_out.append(item)
     related: list[dict[str, Any]] = []
     for event in db.query_all(
         "SELECT id, ts, kind, severity, payload FROM events"
@@ -248,7 +294,7 @@ def mission_detail(
         "nodes": [dict(n) for n in nodes],
         "edges": [dict(e) for e in edges],
         "llm_calls": [dict(c) for c in calls],
-        "artifacts": [dict(a) for a in arts],
+        "artifacts": artifacts_out,
         "events_related": related[:50],
     }
 
@@ -392,6 +438,163 @@ def artifact_file(settings: Settings, db: Database, artifact_id: str) -> tuple[P
     return path, ctype
 
 
+# ------------------------------------------------------------------ upload
+
+
+def sanitize_upload_name(name: str) -> str:
+    """Nama berkas aman: tanpa path, tanpa karakter kontrol, maks 120 char."""
+    base = os.path.basename(str(name or "")).strip().lstrip(".")
+    base = _UPLOAD_SAFE.sub("_", base)[:120]
+    return base or "lampiran"
+
+
+def save_upload(settings: Settings, name: str, data: bytes) -> dict[str, Any]:
+    """Simpan lampiran chat ke ``workspace/uploads/<id>__<nama>`` (PathJail).
+
+    Satu-satunya fungsi TULIS di modul ini — hanya menulis lampiran form UI,
+    tidak pernah menyentuh state agen. Return metadata untuk frontend.
+    """
+    safe = sanitize_upload_name(name)
+    upl_id = new_id("upl")
+    rel = f"workspace/uploads/{upl_id}__{safe}"
+    path = resolve_write(rel)  # nama sudah disanitasi; jail menjamin lokasi
+    atomic_write_bytes(path, data)
+    return {
+        "id": upl_id,
+        "name": safe,
+        "size": len(data),
+        "url": f"/api/uploads/{upl_id}",
+    }
+
+
+def find_upload(settings: Settings, upload_id: str) -> tuple[Path, str, str] | None:
+    """Cari lampiran berdasarkan id -> (path absolut, content-type, nama asli).
+
+    None bila id tidak berformat / berkas sudah tidak ada. Id dipatok pola
+    ``upl_<ULID>`` sehingga glob tidak bisa dimanfaatkan untuk traversal.
+    """
+    if not _UPLOAD_ID.fullmatch(upload_id):
+        return None
+    uploads_dir = settings.path(settings.paths.workspace) / "uploads"
+    try:
+        for cand in sorted(uploads_dir.glob(f"{upload_id}__*")):
+            if cand.is_file():
+                ctype = UPLOAD_TYPES.get(cand.suffix.lower(), "application/octet-stream")
+                return cand, ctype, cand.name.split("__", 1)[1]
+    except OSError:
+        return None
+    return None
+
+
+# ------------------------------------------------------------------ arsip
+
+
+def archive_listing(
+    settings: Settings, db: Database, artifact_id: str, *, max_entries: int = 500
+) -> dict[str, Any] | None:
+    """Daftar isi artifact arsip (zip/tar) untuk panel preview.
+
+    Return ``{"format", "entries", "truncated", "total"}``; None bila artifact
+    tidak ada / filenya hilang / bukan arsip. Entri dibatasi ``max_entries``
+    (anti zip-bomb listing). PathViolation diteruskan ke caller (rute 404).
+    """
+    found = artifact_file(settings, db, artifact_id)
+    if found is None:
+        return None
+    path, _ = found
+    if path.suffix.lower() not in ARCHIVE_SUFFIXES and not path.name.lower().endswith(
+        tuple(ARCHIVE_SUFFIXES)
+    ):
+        return None
+    entries: list[dict[str, Any]] = []
+    truncated = False
+    total: int | None = None
+    if path.suffix.lower() == ".zip":
+        with zipfile.ZipFile(path) as zf:
+            infos = zf.infolist()
+            total = len(infos)
+            for info in infos:
+                if len(entries) >= max_entries:
+                    truncated = True
+                    break
+                entries.append(
+                    {
+                        "name": info.filename,
+                        "size": info.file_size,
+                        "compressed": info.compress_size,
+                        "is_dir": info.is_dir(),
+                    }
+                )
+        fmt = "zip"
+    else:
+        import tarfile
+
+        with tarfile.open(path, "r:*") as tf:
+            for i, member in enumerate(tf):
+                if i >= max_entries:
+                    truncated = True
+                    break
+                entries.append(
+                    {"name": member.name, "size": member.size,
+                     "compressed": member.size, "is_dir": member.isdir()}
+                )
+        fmt = "tar"
+    return {"format": fmt, "entries": entries, "truncated": truncated, "total": total}
+
+
+# ------------------------------------------------------------------ zip misi
+
+
+def mission_artifacts_zip(
+    settings: Settings,
+    db: Database,
+    mission_id: str,
+    *,
+    max_total_bytes: int = 512 * 1024 * 1024,
+    max_files: int = 200,
+) -> tuple[bytes, str] | None:
+    """Kemas seluruh artifact misi jadi satu ZIP di memori ("kompres file").
+
+    Return (bytes_zip, nama_file) atau None bila misi tidak ada. Lewati
+    berkas yang hilang / di luar jail (data korup tidak menggagalkan kemasan).
+    Raise ``ValueError`` bila melebihi batas total/berkas (dijawab 413 rute).
+    """
+    row = db.query_one("SELECT id FROM missions WHERE id=?", (mission_id,))
+    if row is None:
+        return None
+    arts = db.query_all(
+        "SELECT id, path, bytes_size FROM artifacts WHERE mission_id=?"
+        " ORDER BY created_at ASC, id ASC",
+        (mission_id,),
+    )
+    picked: list[tuple[str, Path]] = []
+    total = 0
+    for art in arts:
+        if len(picked) >= max_files:
+            raise ValueError(f"lebih dari {max_files} berkas artifact")
+        path_str = str(art["path"])
+        if path_str.startswith("/") or ".." in path_str.split("/"):
+            continue  # path korup -> dilewati, bukan menggagalkan unduhan
+        try:
+            path = resolve_read(path_str)
+        except PathViolation:
+            continue
+        if not path.is_file():
+            continue
+        size = path.stat().st_size
+        if total + size > max_total_bytes:
+            raise ValueError(f"total artifact > {max_total_bytes} byte")
+        total += size
+        # Nama dalam ZIP: struktur sub-direktori workspace dipertahankan.
+        arcname = path_str.removeprefix("workspace/").lstrip("/")
+        picked.append((arcname, path))
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for arcname, path in picked:
+            zf.write(path, arcname)
+    return buf.getvalue(), f"mais_{mission_id}_artifacts.zip"
+
+
 # ------------------------------------------------------------------ config
 
 
@@ -454,14 +657,21 @@ def config_summary(settings: Settings) -> dict[str, Any]:
 
 
 __all__ = [
+    "ARCHIVE_SUFFIXES",
     "ARTIFACT_TYPES",
+    "UPLOAD_TYPES",
+    "archive_listing",
     "artifacts_list",
     "artifact_file",
     "config_summary",
     "events_after",
     "events_list",
+    "find_upload",
+    "mission_artifacts_zip",
     "mission_detail",
     "missions_list",
     "models_mesh",
+    "sanitize_upload_name",
+    "save_upload",
     "status_snapshot",
 ]
