@@ -2,18 +2,22 @@
 
 Pola ``core/observability/prometheus_client.py``: HTTP stdlib asyncio di
 thread terpisah (``asyncio.to_thread``), TANPA dependensi baru. Seluruh data
-dari ``ui/api_data.py`` (baca DB read-only). Tiga kelas rute:
+dari ``ui/api_data.py`` (baca DB read-only). Kelas rute:
 
-  GET  /  /app.css  /app.js  /dag.js  /favicon.svg   → SPA static (whitelist)
+  GET  /  /app.css  /app.js  /glb_viewer.js  /favicon.svg  → SPA static (whitelist)
   GET  /healthz /api/status /api/missions /api/mission/<id> /api/events
        /api/events/stream (SSE) /api/models /api/artifacts
-       /api/artifact/<id>/file /api/config
+       /api/artifact/<id>/file /api/artifact/<id>/archive (daftar isi zip/tar)
+       /api/mission/<id>/artifacts.zip (kompres semua artifact misi)
+       /api/config /api/uploads/<id> (lampiran chat)
   POST /api/missions {"goal": "..."} → subprocess ``plan``+``run latest``.
+  PUT  /api/uploads?name=<nama> body=bytes → simpan lampiran chat (form UI).
 
 Keamanan by-design: bind loopback (SSOT), misi baru TIDAK menembus jalur
 produksi (guardrail/backpressure tetap jalan di subprocess CLI), penyajian
 file artifact lewat PathJail (``core.paths.resolve_read``), body POST dibatasi
-``max_body_bytes``. Nilai API key TIDAK PERNAH keluar dari server ini.
+``max_body_bytes`` dan lampiran ``upload_max_file_bytes`` (413 bila lebih).
+Nilai API key TIDAK PERNAH keluar dari server ini.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ from ui import api_data
 logger = logging.getLogger("mais.ui")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-STATIC_FILES = {"app.css", "app.js", "dag.js", "favicon.svg"}
+STATIC_FILES = {"app.css", "app.js", "glb_viewer.js", "favicon.svg"}
 
 # Callable yang menjalankan misi baru (inject-able untuk test).
 MissionSpawner = Callable[[str], Awaitable[None]]
@@ -181,12 +185,34 @@ class ControlCenter:
             path = unquote(split.path)
             query = parse_qs(split.query)
             body = b""
-            if method == "POST":
-                want = min(
-                    int(headers.get("content-length", 0)), self._cfg.max_body_bytes
+            if method in ("POST", "PUT"):
+                cap = (
+                    self._cfg.upload_max_file_bytes
+                    if method == "PUT" and path == "/api/uploads"
+                    else self._cfg.max_body_bytes
                 )
-                if want > 0:
-                    body = await asyncio.wait_for(reader.readexactly(want), timeout=10.0)
+                try:
+                    length = int(headers.get("content-length", 0))
+                except ValueError:
+                    length = 0
+                if length > cap:
+                    over = json.dumps(
+                        {"error": f"body melebihi batas {cap} byte"}, ensure_ascii=False
+                    ).encode("utf-8")
+                    head413 = (
+                        "HTTP/1.1 413 Payload Too Large\r\n"
+                        "Content-Type: application/json; charset=utf-8\r\n"
+                        f"Content-Length: {len(over)}\r\nConnection: close\r\n\r\n"
+                    ).encode("ascii")
+                    writer.write(head413 + over)
+                    await writer.drain()
+                    return
+                if length > 0:
+                    # Timeout diskalakan ukuran (loopback ≥ ~1 MiB/s).
+                    timeout = max(10.0, length / (1 << 20))
+                    body = await asyncio.wait_for(
+                        reader.readexactly(length), timeout=timeout
+                    )
             if method == "GET" and path == "/api/events/stream":
                 await self._stream_events(writer, query)
                 return
@@ -219,6 +245,8 @@ class ControlCenter:
             return await self._route_get(path, query)
         if method == "POST":
             return await self._route_post(path, body)
+        if method == "PUT":
+            return await self._route_put(path, query, body)
         return self._text("405 Method Not Allowed", "method tidak didukung")
 
     async def _route_get(self, path: str, query: dict[str, list[str]]) -> tuple[str, str, bytes]:
@@ -243,7 +271,27 @@ class ControlCenter:
             )
             return self._json_ok(rows)
         if path.startswith("/api/mission/"):
-            mission_id = path[len("/api/mission/") :].strip("/")
+            rest = path[len("/api/mission/") :].strip("/")
+            if rest.endswith("/artifacts.zip"):
+                mission_id = rest[: -len("/artifacts.zip")]
+                try:
+                    packed = await asyncio.to_thread(
+                        api_data.mission_artifacts_zip,
+                        self._settings,
+                        self._db,
+                        mission_id,
+                        max_total_bytes=self._cfg.zip_max_total_bytes,
+                        max_files=self._cfg.zip_max_files,
+                    )
+                except ValueError as exc:
+                    return self._json("413 Payload Too Large", {"error": str(exc)})
+                if packed is None:
+                    return self._json(
+                        "404 Not Found", {"error": f"misi {mission_id!r} tidak ada"}
+                    )
+                zip_bytes, _fname = packed
+                return self._bytes("200 OK", "application/zip", zip_bytes)
+            mission_id = rest
             detail = await asyncio.to_thread(
                 api_data.mission_detail,
                 self._settings,
@@ -270,6 +318,24 @@ class ControlCenter:
         if path == "/api/artifacts":
             arts = await asyncio.to_thread(api_data.artifacts_list, self._db, 200)
             return self._json_ok(arts)
+        if path.startswith("/api/artifact/") and path.endswith("/archive"):
+            artifact_id = path[len("/api/artifact/") : -len("/archive")]
+            try:
+                listing = await asyncio.to_thread(
+                    api_data.archive_listing,
+                    self._settings,
+                    self._db,
+                    artifact_id,
+                    max_entries=self._cfg.archive_max_entries,
+                )
+            except PathViolation as exc:
+                logger.warning("artifact %s ditolak PathJail: %s", artifact_id, exc)
+                return self._json("404 Not Found", {"error": "artifact tidak tersedia"})
+            if listing is None:
+                return self._json(
+                    "404 Not Found", {"error": "artifact arsip tidak ada"}
+                )
+            return self._json_ok(listing)
         if path.startswith("/api/artifact/") and path.endswith("/file"):
             artifact_id = path[len("/api/artifact/") : -len("/file")]
             try:
@@ -284,6 +350,16 @@ class ControlCenter:
             file_path, ctype = found
             payload = await asyncio.to_thread(file_path.read_bytes)
             return self._bytes("200 OK", ctype, payload)
+        if path.startswith("/api/uploads/"):
+            upload_id = path[len("/api/uploads/") :].strip("/")
+            upload = await asyncio.to_thread(
+                api_data.find_upload, self._settings, upload_id
+            )
+            if upload is None:
+                return self._json("404 Not Found", {"error": "lampiran tidak ada"})
+            upl_path, upl_ctype, _upl_name = upload
+            upl_payload = await asyncio.to_thread(upl_path.read_bytes)
+            return self._bytes("200 OK", upl_ctype, upl_payload)
         if path == "/api/config":
             data = await asyncio.to_thread(api_data.config_summary, self._settings)
             return self._json_ok(data)
@@ -310,6 +386,33 @@ class ControlCenter:
         self._jobs.add(task)
         task.add_done_callback(self._jobs.discard)
         return self._json("202 Accepted", {"ok": True, "queued": True})
+
+    async def _route_put(
+        self, path: str, query: dict[str, list[str]], body: bytes
+    ) -> tuple[str, str, bytes]:
+        """PUT /api/uploads?name=<nama> → simpan lampiran chat (body = bytes)."""
+        if path != "/api/uploads":
+            return self._json("404 Not Found", {"error": f"rute {path!r} tidak ada"})
+        if not self._cfg.enabled:
+            return self._json("503 Service Unavailable", {"error": "UI dinonaktifkan (SSOT)"})
+        name = query.get("name", [""])[0]
+        if not name:
+            return self._json("400 Bad Request", {"error": "parameter name kosong"})
+        if not body:
+            return self._json("400 Bad Request", {"error": "body kosong"})
+        if len(body) > self._cfg.upload_max_file_bytes:
+            return self._json(
+                "413 Payload Too Large",
+                {"error": f"lampiran > {self._cfg.upload_max_file_bytes} byte"},
+            )
+        try:
+            meta = await asyncio.to_thread(
+                api_data.save_upload, self._settings, name, body
+            )
+        except PathViolation as exc:
+            logger.warning("upload %r ditolak PathJail: %s", name, exc)
+            return self._json("400 Bad Request", {"error": "nama berkas tidak valid"})
+        return self._json("201 Created", meta)
 
     # ---------------------------------------------------------------- helpers
 
@@ -395,7 +498,8 @@ class ControlCenter:
         except Exception as exc:  # noqa: BLE001 — UI tidak boleh mati karena misi
             logger.warning("misi dari UI gagal: %s", exc)
             await self._events.alog(
-                "ui_mission_failed", "error", {"error": f"{type(exc).__name__}: {exc}"}
+                "ui_mission_failed", "error",
+                {"goal": goal[:200], "error": f"{type(exc).__name__}: {exc}"},
             )
         else:
             await self._events.alog("ui_mission_finished", "info", {"goal": goal[:200]})
