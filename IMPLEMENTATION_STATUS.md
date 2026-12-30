@@ -3,7 +3,7 @@
 Dokumen ini ditulis untuk **AI/kontributor lanjutan** yang menuntaskan sisa fase.
 Baca dulu: [docs/CONVENTIONS.md](docs/CONVENTIONS.md) (standar wajib), lalu dokumen ini.
 
-**Baseline aktual (terverifikasi ulang per gelombang w7, bukan klaim): 124 file source + 70 file test; `python -m pytest tests/ -q` → 538 passed, 0 failed (100% offline); `ruff check .` bersih; `python -m mypy core/ tools/ mcp/ ui/ scripts/ assets/` → 0 error di 124 file; CI GitHub Actions aktif (`.github/workflows/ci.yml`, Python 3.11+3.12, ruff+mypy+pytest).** Riwayat git: `feat(w5-fondasi)` → … → `feat(w5.2)` → `feat(w6)` → `feat(w6.1)` → `feat(w6.2)` → `feat(w7)` (Control Center app desktop Linux: server UI stdlib + SPA + SSE live + jendela app; detail CHANGELOG w7). Angka SELALU dihitung ulang via pytest/git — jangan percaya angka dokumen sebelumnya.
+**Baseline aktual (terverifikasi ulang per gelombang w7, bukan klaim): 124 file source + 70 file test; `python -m pytest tests/ -q` → 545 passed, 0 failed (100% offline); `ruff check .` bersih; `python -m mypy core/ tools/ mcp/ ui/ scripts/ assets/` → 0 error di 124 file; CI GitHub Actions aktif (`.github/workflows/ci.yml`, Python 3.11+3.12, ruff+mypy+pytest).** Riwayat git: `feat(w5-fondasi)` → … → `feat(w5.2)` → `feat(w6)` → `feat(w6.1)` → `feat(w6.2)` → `feat(w7)` (Control Center app desktop Linux: server UI stdlib + SPA + SSE live + jendela app; detail CHANGELOG w7) → `feat(w7.1)` (UI chat sederhana + panel preview multi-format + upload lampiran; detail CHANGELOG w7.1). Angka SELALU dihitung ulang via pytest/git — jangan percaya angka dokumen sebelumnya.
 
 ## 1. Peta Status per Fase ROADMAP
 
@@ -86,7 +86,7 @@ python -m core.main_entry status && python -m core.main_entry report
 ## 5. Cara Kerja Berkelanjutan (untuk AI lanjutan)
 
 1. Baca dokumen blueprint + CONVENTIONS + file ini.
-2. Jalankan `python -m pytest tests/ -q` — semua harus hijau (538) sebelum menulis kode baru.
+2. Jalankan `python -m pytest tests/ -q` — semua harus hijau (545) sebelum menulis kode baru.
 3. Ikuti urutan §3; setiap selesai satu butir → tambah chaos/unit test + centang tabel §1.
 4. Jangan ubah fondasi (contracts/migrations/config) tanpa migrasi bernomor & paragraf justifikasi di PR.
 5. Semua param tetap di `config/swarm_config.yaml` (SSOT) — tidak ada hardcode.

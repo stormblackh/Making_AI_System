@@ -2,7 +2,7 @@
 
 Sistem AI Multi-Agent Swarm otonom yang berjalan **lokal di satu laptop**, memproduksi tiga kelas output — **kode**, **riset**, dan **aset game (2D / 3D / video / audio)** — berbasis NVIDIA NIM (LLM/VLM/embedding), Pollinations.ai (2D image FLUX), edge-tts (TTS neural lokal), Blender headless (Geometry Nodes + PBR), dan FFmpeg.
 
-**Status: Fase 0–6 + inti Fase 8 + lapisan w6–w6.2 (katalog NIM terverifikasi langsung; ensembel test-time-compute: cross-model GoT / multi-judge vote / MoA / reflexion / best-of-N; routing kompleksitas + eskalasi adaptif; konsensus visual & auditor; **w7: Control Center — app desktop Linux native (server UI stdlib + SPA + SSE live + jendela app `--app` + entry menu Linux)**) TERIMPLEMENTASI dan teruji — 538 unit/contract/chaos test hijau (100% offline), ruff + mypy bersih (0 error, 124 file source), CI GitHub Actions aktif (ruff → mypy → pytest).** Misi kode end-to-end terbukti: plan → DAG → worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed** — kini dengan proteksi penuh jalur produksi (guard input/output, admission backpressure, bulkhead per lane). Sisa pekerjaan (validasi API nyata, soak 12-jam, verifikasi NemoGuard dengan model nyata) dirinci di [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+**Status: Fase 0–6 + inti Fase 8 + lapisan w6–w6.2 (katalog NIM terverifikasi langsung; ensembel test-time-compute: cross-model GoT / multi-judge vote / MoA / reflexion / best-of-N; routing kompleksitas + eskalasi adaptif; konsensus visual & auditor; **w7: Control Center — app desktop Linux native (server UI stdlib + SPA + SSE live + jendela app `--app` + entry menu Linux)**) TERIMPLEMENTASI dan teruji — 545 unit/contract/chaos test hijau (100% offline), ruff + mypy bersih (0 error, 124 file source), CI GitHub Actions aktif (ruff → mypy → pytest).** Misi kode end-to-end terbukti: plan → DAG → worker menulis kode nyata → **pytest asli di sandbox → exit 0 → auditor pass → completed** — kini dengan proteksi penuh jalur produksi (guard input/output, admission backpressure, bulkhead per lane). Sisa pekerjaan (validasi API nyata, soak 12-jam, verifikasi NemoGuard dengan model nyata) dirinci di [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ---
 
@@ -61,10 +61,13 @@ python -m core.main_entry probe            # health check endpoint + model depre
 
 # Control Center — app desktop (w7): server UI lokal + jendela app native
 mais ui                                  # buka http://127.0.0.1:8787 sebagai
-                                          # jendela app (chromium --app) — live
-                                          # SSE event, DAG interaktif, misi baru
-                                          # dari form (tetap lewat guardrail +
-                                          # backpressure subprocess CLI)
+                                          # jendela app (chromium --app) — UI
+                                          # chat sederhana: sidebar recent-chat,
+                                          # utas progres live, panel preview
+                                          # (gambar / 3D GLB-STL-OBJ / teks /
+                                          # arsip zip-tar), lampiran berkas;
+                                          # misi baru tetap lewat guardrail +
+                                          # backpressure subprocess CLI
 python -m scripts.install_desktop_app     # pasang entry "MAIS Control Center"
                                           # ke menu aplikasi Linux (GNOME/KDE)
 python -m scripts.seed_demo_ui            # (demo) data contoh untuk UI
@@ -143,21 +146,22 @@ assets/                    # Pabrik aset: validators, art2d, three_d (fallback t
                            # video (slideshow fallback), audio (placeholder fallback)
 ui/dashboard.py            # Streamlit lama (monitor + galeri + kirim misi)
 ui/control_center.py       # w7: server UI stdlib asyncio — REST + SSE + SPA
-ui/api_data.py             # baca state DB read-only untuk UI (murni)
+ui/api_data.py             # baca state DB read-only untuk UI (murni; upload ke jail)
 ui/app_window.py           # peluncur jendela app desktop (chromium --app)
-ui/static/                 # SPA vanilla: index.html + app.css/js + dag.js
+ui/static/                 # SPA vanilla: chat UI — index.html + app.css/js
+                           # + glb_viewer.js (viewer 3D GLB/STL/OBJ via WebGL)
 mcp/                       # Server MCP JSON-RPC stdio (filesystem + blender)
 skills/                    # 7 seed SKILL.md + index.yaml + _auto/ (auto-authoring)
 deploy/                    # docker-compose prometheus+grafana+jaeger + provisioning
 tools/                     # preflight.sh, probe_endpoints.py, chaos.py, bench.py
 scripts/                   # watchdog_main.py, reset_state.py, setup_env.sh
-tests/                     # 70 file: unit/ + chaos/ — 538 test, semua offline
+tests/                     # 70 file: unit/ + chaos/ — 545 test, semua offline
 ```
 
 ## Testing
 
 ```bash
-python -m pytest tests/ -q        # 538 passed (unit + chaos, TANPA jaringan)
+python -m pytest tests/ -q        # 545 passed (unit + chaos, TANPA jaringan)
 ruff check .                      # 0 error
 python -m mypy core/ tools/ mcp/ ui/ scripts/ assets/   # 0 error
 python -m tools.chaos 429-storm   # skenario chaos manual
