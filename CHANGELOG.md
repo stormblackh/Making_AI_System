@@ -1,15 +1,33 @@
+## w7.1 — Control Center v2: UI chat sederhana (30 Des 2026)
+
+### UI baru ala chat (mengganti 6 tab + DAG + palet perintah)
+- **Tata letak 3 kolom** ala aplikasi chat modern: **sidebar kiri** (chat baru, pencarian, recent chats = riwayat misi dengan titik status live, kesehatan sistem di footer, bisa diciutkan ke rail mini) · **area chat tengah** (bubble goal pengguna + kartu progres asisten: badge status, progress bar, checklist node per state, log aktivitas, grid artifact saat selesai) · **panel preview kanan** yang bisa dibuka/disembunyikan (tombol Hasil / klik artifact / Esc).
+- **Panel preview multi-format**: gambar (png/jpg/webp/gif/svg), **3D GLB/STL/OBJ via WebGL murni offline** (`glb_viewer.js` — parser glTF 2.0 + hierarki node TRS + material baseColor + grid lantai + orbit/zoom/pan + auto-rotate; tanpa CDN/library), audio, video, **teks/kode monospace**, **daftar isi arsip zip/tar** (`/api/artifact/<id>/archive`, anti zip-bomb listing ≤ 500 entri), fallback unduh untuk jenis lain. Strip artifact horizontal + unduh berkas + sha256.
+- **Lampiran berkas di komposer**: tombol 📎 + drag-drop; `PUT /api/uploads?name=` (raw bytes, nama disanitasi, PathJail menulis ke `workspace/uploads/`), maks 50 MiB/berkas & 10 berkas/misi (SSOT `ui.upload_*`); nama lampiran otomatis dilampirkan ke goal misi; `GET /api/uploads/<id>` menyajikan ulang.
+- **Kompres & unduh**: `GET /api/mission/<id>/artifacts.zip` mengemas semua artifact misi jadi satu ZIP (batas 512 MiB/200 berkas → 413; path korup dilewati, bukan menggagalkan).
+- **Deteksi hasil & kegagalan live**: polling ringan (2,5 dtk saat misi aktif); misi selesai → panel preview terbuka otomatis + toast; subprocess gagal → event `ui_mission_failed` (kini membawa `goal` agar bisa dicocokkan) → toast error di UI.
+- Perbaikan: `/api/mission/<id>` kini menyertakan `url` file artifact (konsisten dengan `/api/artifacts`).
+
+### Keamanan tetap by-design
+- Bind loopback; upload & misi baru hanya saat `ui.enabled`; lampiran lewat PathJail (nama disanitasi, id `upl_<ULID>` pola-ketat, traversal/secret → 404); ZIP artifact lewat `resolve_read` per berkas; body > batas → 413.
+
+### Angka
+- **545 test hijau (100% offline)** (+7: upload simpan/saji/validasi/413/503, sanitize nama, listing arsip zip, ZIP misi termasuk path korup & 413, static baru + dag.js dihapus); ruff 0 error; mypy 0 error di 124 file.
+
+---
+
 ## w7 — Control Center: app desktop Linux native (29 Des 2026)
 
 ### App desktop sungguhan (ala Antigravity/OpenCode UX)
 - **`mais ui`**: server UI lokal stdlib asyncio (pola `prometheus_client` — TANPA dependensi baru) + peluncur jendela app `ui/app_window.py` (chromium `--app`, `--class=mais-control-center`; fallback browser) — terasa aplikasi native, bukan "buka website".
 - **Pasang ke menu Linux**: `python -m scripts.install_desktop_app` menulis `.desktop` + ikon ke `~/.local/share/` (muncul di GNOME/KDE launcher); `--uninstall` untuk lepas.
-- **SPA vanilla** (`ui/static/`, ~65 KB, tanpa framework/CDN): tema gelap, 6 tab (Ringkasan/Misi/Event/Model Mesh/Artifact/Sistem), sparkline canvas, palet perintah **Ctrl-K**, navigasi keyboard **1-6/N/R**, drawer detail node, toast, badge status, responsif sidebar mini.
+- **SPA vanilla** (`ui/static/`, ~65 KB, tanpa framework/CDN): tema gelap, 6 tab (Ringkasan/Misi/Event/Model Mesh/Artifact/Sistem), sparkline canvas, palet perintah **Ctrl-K**, navigasi keyboard **1-6/N/R**, drawer detail node, toast, badge status, responsif sidebar mini. *(Diganti UI chat di w7.1 — lihat seksi di atas.)*
 
 ### Fitur inti
 - **SSE live** (`/api/events/stream`): event baru mengalir tanpa refresh (keepalive ping, reconnect backoff, jeda saat hover/tombol).
 - **REST read-only**: `/api/status /api/missions /api/mission/<id> /api/events /api/models /api/artifacts /api/config /healthz`; file artifact disajikan lewat **PathJail penuh** (secret/traversal → 404).
 - **Misi baru dari form** → subprocess `mais plan` + `mais run latest` (guardrail input + backpressure TETAP jalur produksi — UI bukan pintu belakang); event `ui_mission_submitted/finished/failed`.
-- **DAG interaktif** (`dag.js`): layout berlapis topologis, edge selesai hijau, klik node → drawer detail (kriteria, dependen, percobaan).
+- **DAG interaktif** (`dag.js`): layout berlapis topologis, edge selesai hijau, klik node → drawer detail (kriteria, dependen, percobaan). *(Dihapus di w7.1 bersama UI lama.)*
 - Ringkasan sistem: chain model + kebijakan ensemble + guardrails dari SSOT — **tanpa sekali pun nilai API key keluar server**.
 
 ### Keamanan by-design
@@ -167,7 +185,7 @@ mypy/pytest) tertutup penuh.**
   severity security + repo `guardrail_events` (hash 16-hex, tanpa teks mentah).
 - `core/observability/prometheus_client.py` — eksposisi `/metrics` text v0.0.4
   (34 famili `mais_*`: RPM/latency p50-p99/error rate per model, queue per lane,
-  RAM/disk/CPU/fd proses, breaker/key/ladder, guardrail 24 jam; stdlib asyncio).
+  RAM/disk/CPU/fd proses, breaker/key/ladder, guardrail 24 jam, cache/mission; stdlib asyncio).
 - `core/observability/opentelemetry_tracer.py` — ekspor OTLP/HTTP JSON ke
   Jaeger dari `distributed_traces` (cursor persist, batch, retry aman).
 - `core/observability/grafana_dashboard.py` + `deploy/` — dashboard 8 panel
@@ -230,7 +248,7 @@ mypy/pytest) tertutup penuh.**
 
 ### Lapisan ensemble test-time-compute (`core/nimmesh/ensembles.py`, gate `ensembles` SSOT)
 - **Cross-model GoT**: cabang dekomposisi memakai model BERBEDA (orchestrator/coder/worker) — diversitas model > diversitas prompt.
-- **Multi-judge vote**: 3 hakim chain beda → mayoritas (seri → index terkecil, deterministik).
+- **Multi-judge vote**: 3 hakim chain beda → mayoritas (seri → index kecil, deterministik).
 - **`best_of_n` / `self_consistency` / `mixture_of_agents`**: pustaka ensemble siap pakai (judge terstruktur / mayoritas hash kanonik / synthesizer layer-2), gagal-aman total ke jalur tunggal.
 - **Complexity routing**: `classify_complexity` via decision-8b → kebijakan `ensembles.policy` (n_samples/debate/moa per tingkat).
 - **Reflexion coder**: kegagalan pytest → kritik-diri → regen in-worker sebelum requeue pool (hemat siklus scheduler); event `coder_reflexion`.
