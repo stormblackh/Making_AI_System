@@ -115,13 +115,12 @@ const SUGGESTIONS = [
 /* ================================================================ sidebar */
 
 function renderSidebar() {
-  const q = $("#chat-search").value || "";
-  const qLower = q.toLowerCase();
+  const q = ($("#chat-search").value || "").toLowerCase();
   const list = $("#chat-list");
-  const rows = state.chats.filter((c) => !qLower
-    || (c.goal || "").toLowerCase().includes(qLower)
-    || (c.id || "").toLowerCase().includes(qLower)
-    || (c.status || "").includes(qLower));
+  const rows = state.chats.filter((c) => !q
+    || (c.goal || "").toLowerCase().includes(q)
+    || (c.id || "").toLowerCase().includes(q)
+    || (c.status || "").includes(q));
   if (!rows.length) {
     list.innerHTML = '<div class="chat-empty">' + (q
       ? "tidak ada chat yang cocok"
@@ -130,7 +129,7 @@ function renderSidebar() {
   }
   list.innerHTML = rows.map((c) => {
     const st = c.status || "";
-    return '<div class="chat-item' + (c.id === state.currentId ? " active" : "") + """
+    return '<div class="chat-item' + (c.id === state.currentId ? " active" : "") + '"'
       + ' data-id="' + esc(c.id) + '" title="' + esc(c.goal || c.id) + '">'
       + '<span class="chat-dot ' + esc(st) + '"></span>'
       + '<div class="chat-item-body">'
@@ -161,7 +160,7 @@ function scheduleListTimer() {
 async function refreshStatus() {
   try {
     const st = await api("/api/status");
-    $("#conn").classList.add("live");
+    $("#conn").classList.toggle("live", true);
     $("#conn-label").textContent = "terhubung · lokal";
     const inflight = st.missions ? st.missions.inflight : 0;
     $("#side-health").innerHTML =
@@ -169,7 +168,7 @@ async function refreshStatus() {
       + '<span class="chip">' + inflight + " aktif</span>"
       + '<span class="chip">' + (st.missions ? st.missions.total : 0) + " chat</span>";
   } catch {
-    $("#conn").classList.remove("live");
+    $("#conn").classList.toggle("live", false);
     $("#conn-label").textContent = "terputus — coba lagi…";
   }
 }
@@ -215,7 +214,7 @@ function renderThread() {
   const spin = active ? '<span class="spin">◐</span>' : "";
   html += '<div class="msg"><div class="msg-avatar">'
     + '<svg viewBox="0 0 32 32"><path d="M16 2 29 9v14L16 30 3 23V9z" fill="none" stroke="#22d3ee" stroke-width="2.4"/><circle cx="16" cy="16" r="3.2" fill="#22d3ee"/><circle cx="8" cy="11" r="1.7" fill="#a78bfa"/><circle cx="24" cy="11" r="1.7" fill="#a78bfa"/><circle cx="8" cy="21" r="1.7" fill="#a78bfa"/><circle cx="24" cy="21" r="1.7" fill="#a78bfa"/></svg>'
-    + "</div>"
+    + "</div>"  // avatar
     + '<div class="msg-body"><div class="prog-card">';
   html += '<div class="prog-head">'
     + '<span class="title">Misi ' + shortId(m.id) + "</span>"
@@ -294,7 +293,7 @@ function renderArtifactGrid(arts) {
     const name = String(a.path || "").split("/").pop() || a.id;
     const thumb = t.cat === "image"
       ? '<img loading="lazy" src="' + esc(a.url) + '" alt="' + esc(name) + '">'
-      : "<span>" + CAT_ICON[t.cat] + "</span>";
+      : '<span>' + CAT_ICON[t.cat] + "</span>";
     return '<div class="art-card" data-art="' + esc(a.id) + '">'
       + '<div class="art-thumb">' + thumb + "</div>"
       + '<div class="art-meta"><div class="art-name" title="' + esc(name) + '">' + esc(name) + "</div>"
@@ -317,6 +316,7 @@ function wireArtifactCards() {
 function setPreviewOpen(open) {
   state.preview.open = open;
   $("#app").classList.toggle("with-preview-hidden", !open);
+  $("#preview-toggle-label").textContent = open ? "Hasil" : "Hasil";
   if (!open && state.preview.viewer) {
     state.preview.viewer.dispose();
     state.preview.viewer = null;
@@ -423,7 +423,7 @@ function openPreview(item) {
       if (state.preview.item !== item) return;
       renderArchiveListing(listing);
     }).catch((e) => {
-      body.innerHTML = '<div class="pv-center"><span class="big">🗜</span>"
+      body.innerHTML = '<div class="pv-center"><span class="big">🗜</span>'
         + "gagal membuka arsip: " + esc(e.message)
         + "<br><span class=\"small muted\">unduh berkas untuk membuka isinya</span></div>";
     });
