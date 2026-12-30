@@ -130,6 +130,13 @@ if _here not in sys.path:
     sys.path.insert(0, _here)
 import sitecustomize  # noqa: F401 — memasang network-deny
 
+# python -I mengabaikan user site-packages; tambahkan secara eksplisit dari
+# env MAIS_USER_SITE (diset parent process) agar paket via pip --user (mis.
+# pytest) tetap importabel di dalam sandbox subprocess.
+_usp = os.environ.get("MAIS_USER_SITE")
+if _usp and _usp not in sys.path:
+    sys.path.append(_usp)
+
 _target = sys.argv[1]
 sys.argv = sys.argv[1:]
 runpy.run_path(_target, run_name="__main__")
@@ -256,6 +263,7 @@ class Sandbox:
 
     def _build_env(self, netdeny_dir: Path | None, workdir: Path) -> dict[str, str]:
         """Env anak: minimal bila dikonfigurasi, selalu + PYTHONPATH netdeny."""
+        import site as _site_mod
         sbx_cfg = self.settings.verification.sandbox
         if sbx_cfg.env_minimal:
             env = {
@@ -266,6 +274,9 @@ class Sandbox:
             }
         else:
             env = dict(os.environ)
+        # User site-packages (pip --user) tidak terlihat oleh python -I di anak;
+        # sampaikan lewat env agar _BOOTSTRAP_PY bisa menambahkannya ke sys.path.
+        env["MAIS_USER_SITE"] = _site_mod.getusersitepackages() or ""
         if netdeny_dir is not None:
             env["PYTHONPATH"] = str(netdeny_dir)
         return env
