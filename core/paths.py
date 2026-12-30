@@ -20,6 +20,7 @@ _WRITABLE = [
     "workspace/code",
     "workspace/assets",
     "workspace/temp",
+    "workspace/uploads",
     "memory/session",
     "logs/report",
     "skills/_auto",

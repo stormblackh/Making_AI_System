@@ -409,7 +409,7 @@ maintenance:                        # OPTIMIZED AGGRESSIVE: maintenance lebih se
 
 # ============ ENSEMBLES & TEST-TIME COMPUTE (w6 — "Astra-class" layer) ============
 # Teknik menaikkan kualitas agregat SWARM model gratis mendekati frontier model
-# tunggal (target gap: GPT-6.3 Astra, Vals Index 71.74%):
+# tunggu (target gap: GPT-6.3 Astra, Vals Index 71.74%):
 #  - cross-model GoT      : 3 cabang dekomposisi memakai MODEL BERBEDA (diversitas
 #                           model > diversitas prompt; inti Mixture-of-Agents)
 #  - multi-judge voting   : vote kandidat oleh hakim berbeda, mayoritas (anti-bias)
@@ -452,3 +452,8 @@ ui:
   max_llm_calls: 500           # batas baris llm_calls per misi
   max_body_bytes: 16384        # batas body POST (anti abuse lokal)
   goal_max_chars: 2000         # panjang maksimum teks misi dari form UI
+  upload_max_file_bytes: 52428800   # 50 MiB per berkas lampiran chat
+  upload_max_files: 10              # jumlah lampiran per misi dari form UI
+  archive_max_entries: 500          # baris maksimum daftar isi arsip (zip/tar)
+  zip_max_total_bytes: 536870912   # 512 MiB total unduhan ZIP artifact
+  zip_max_files: 200               # jumlah berkas maksimum dalam ZIP artifact

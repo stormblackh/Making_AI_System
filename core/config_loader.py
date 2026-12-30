@@ -447,7 +447,7 @@ class GrafanaCfg(BaseModel):
 
 
 class ObservabilityExtCfg(BaseModel):
-    """Fase 8 — observability eksternal (fundasi data sudah ada di DB)."""
+    """Fase 8 — observability eksternal (fundamen data sudah ada di DB)."""
 
     prometheus: PrometheusCfg = Field(default_factory=PrometheusCfg)
     otel: OtelCfg = Field(default_factory=OtelCfg)
@@ -500,7 +500,7 @@ class EnsemblesCfg(BaseModel):
     """w6 — lapisan ensemble/test-time-compute (lihat komentar swarm_config.yaml).
 
     Tujuan: kualitas agregat swarm model gratis mendekati model frontier
-    tunggal lewat diversitas model + voting + MoA + reflexion + routing
+    tunggu lewat diversitas model + voting + MoA + reflexion + routing
     kompleksitas. Semua fitur OFF -> perilaku identik pra-w6 (aman mundur).
     """
 
@@ -533,6 +533,11 @@ class UiCfg(BaseModel):
     max_llm_calls: int = 500
     max_body_bytes: int = 16384
     goal_max_chars: int = 2000
+    upload_max_file_bytes: int = 52_428_800  # 50 MiB per berkas lampiran chat
+    upload_max_files: int = 10               # jumlah lampiran per misi (dikirim form)
+    archive_max_entries: int = 500           # baris maksimum daftar isi arsip
+    zip_max_total_bytes: int = 536_870_912   # 512 MiB total unduhan ZIP artifact
+    zip_max_files: int = 200                 # jumlah berkas maksimum dalam ZIP
 
 
 class PathsCfg(BaseModel):
