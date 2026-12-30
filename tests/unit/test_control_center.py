@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import zipfile
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +117,8 @@ def test_config_ui_default_dari_yaml(settings: Settings) -> None:
     assert settings.ui.enabled is True
     assert settings.ui.goal_max_chars == 2000
     assert settings.ui.events_poll_s == 1.0
+    assert settings.ui.upload_max_file_bytes == 52_428_800
+    assert settings.ui.upload_max_files == 10
 
 
 # ---------------------------------------------------------------- status
@@ -191,6 +195,7 @@ async def test_mission_detail_dan_404(cc: ControlCenter, db: Database) -> None:
                               "edge_type": "dependency"}]
     assert data["llm_calls"][0]["model"] == "m/a"
     assert data["artifacts"][0]["id"] == "art_x"
+    assert data["artifacts"][0]["url"] == "/api/artifact/art_x/file"
 
     status, _, _ = await _route(cc, "GET", "/api/mission/tidak-ada")
     assert status == "404 Not Found"
@@ -223,7 +228,7 @@ async def test_event_list_filter_dan_sse_poller(
     )
     assert len(json.loads(payload)) == 1
 
-    # events_after: setelah event TERLAMA (indeks terakhir, urut DESC) ->
+    # events_after: setelah event TERAMA (indeks terakhir, urut DESC) ->
     # 2 sisa, terurut id ASC untuk stream SSE.
     all_rows = api_data.events_list(db, limit=10)
     after = api_data.events_after(db, all_rows[-1]["id"], 10)
@@ -294,6 +299,136 @@ async def test_artifact_file_hilang_404(cc: ControlCenter, db: Database) -> None
     assert status == "404 Not Found"
 
 
+# ---------------------------------------------------------------- upload chat
+
+
+async def test_upload_simpan_dan_sajikan(cc: ControlCenter, tmp_root: Path) -> None:
+    """PUT /api/uploads → tersimpan di jail; GET /api/uploads/<id> menyajikan."""
+    status, _, payload = await _route(
+        cc, "PUT", "/api/uploads", b"data-lampiran-123", query={"name": ["catatan.png"]}
+    )
+    assert status == "201 Created"
+    meta = json.loads(payload)
+    assert meta["name"] == "catatan.png"
+    assert meta["size"] == 17
+    assert meta["url"].startswith("/api/uploads/upl_")
+    stored = list((tmp_root / "workspace" / "uploads").glob("upl_*__catatan.png"))
+    assert len(stored) == 1
+
+    status, ctype, payload = await _route(cc, "GET", meta["url"])
+    assert status == "200 OK"
+    assert ctype == "image/png"
+    assert payload == b"data-lampiran-123"
+
+
+async def test_upload_validasi_ditolak(cc: ControlCenter) -> None:
+    status, _, _ = await _route(cc, "PUT", "/api/uploads", b"x", query={})
+    assert status == "400 Bad Request"  # tanpa name
+    status, _, _ = await _route(
+        cc, "PUT", "/api/uploads", b"", query={"name": ["a.txt"]}
+    )
+    assert status == "400 Bad Request"  # body kosong
+    status, _, _ = await _route(cc, "PUT", "/api/missions", b"x", query={})
+    assert status == "404 Not Found"  # PUT hanya untuk uploads
+    status, _, _ = await _route(cc, "GET", "/api/uploads/upl_tidakada")
+    assert status == "404 Not Found"
+    status, _, _ = await _route(cc, "GET", "/api/uploads/../../config/keys.env")
+    assert status == "404 Not Found"
+
+
+async def test_upload_terlalu_besar_413(cc: ControlCenter) -> None:
+    cc._cfg.upload_max_file_bytes = 8
+    status, _, _ = await _route(
+        cc, "PUT", "/api/uploads", b"x" * 16, query={"name": ["besar.bin"]}
+    )
+    assert status == "413 Payload Too Large"
+
+
+async def test_upload_ui_dinonaktifkan_503(
+    settings: Settings, db: Database, events: EventsRepo
+) -> None:
+    settings.ui.enabled = False
+    server = ControlCenter(settings, db, events)
+    status, _, _ = await server.route(
+        "PUT", "/api/uploads", b"x", {"name": ["a.txt"]}
+    )
+    assert status == "503 Service Unavailable"
+
+
+def test_sanitize_upload_name() -> None:
+    assert api_data.sanitize_upload_name("../../../etc/passwd") == "passwd"
+    assert api_data.sanitize_upload_name("laporan final?.md") == "laporan_final_.md"
+    assert api_data.sanitize_upload_name("") == "lampiran"
+    assert api_data.sanitize_upload_name("x" * 300) == "x" * 120
+
+
+# ---------------------------------------------------------------- arsip
+
+
+async def test_archive_listing_zip(cc: ControlCenter, db: Database, tmp_root: Path) -> None:
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.txt", "isi a")
+        zf.writestr("dir/b.png", b"\x89PNG")
+    zpath = tmp_root / "workspace" / "assets" / "paket.zip"
+    zpath.write_bytes(buf.getvalue())
+    _seed_artifact(db, "art_zip", "workspace/assets/paket.zip", kind="zip")
+
+    status, _, payload = await _route(cc, "GET", "/api/artifact/art_zip/archive")
+    assert status == "200 OK"
+    listing = json.loads(payload)
+    assert listing["format"] == "zip"
+    assert listing["total"] == 2
+    assert {e["name"] for e in listing["entries"]} == {"a.txt", "dir/b.png"}
+
+    png = tmp_root / "workspace" / "assets" / "images" / "u.png"
+    png.write_bytes(b"x")
+    _seed_artifact(db, "art_png", "workspace/assets/images/u.png")
+    status, _, _ = await _route(cc, "GET", "/api/artifact/art_png/archive")
+    assert status == "404 Not Found"  # bukan arsip
+    status, _, _ = await _route(cc, "GET", "/api/artifact/tidak-ada/archive")
+    assert status == "404 Not Found"
+
+
+# ---------------------------------------------------------------- zip misi
+
+
+async def test_mission_artifacts_zip(cc: ControlCenter, db: Database, tmp_root: Path) -> None:
+    _seed_mission(db)
+    f1 = tmp_root / "workspace" / "assets" / "images" / "a.png"
+    f2 = tmp_root / "workspace" / "assets" / "models" / "m.glb"
+    f1.write_bytes(b"png-bytes")
+    f2.write_bytes(b"glb-bytes")
+    for art_id, rel in (("art_a", "workspace/assets/images/a.png"),
+                        ("art_b", "workspace/assets/models/m.glb")):
+        db.execute(
+            "INSERT INTO artifacts(id, task_id, mission_id, kind, path, sha256,"
+            " bytes_size, created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (art_id, None, "mission_uji", "png", rel, "0" * 64, 9, now_iso()),
+        )
+    # path korup (traversal) dilewati, tidak menggagalkan kemasan
+    db.execute(
+        "INSERT INTO artifacts(id, task_id, mission_id, kind, path, sha256,"
+        " bytes_size, created_at) VALUES(?,?,?,?,?,?,?,?)",
+        ("art_bad", None, "mission_uji", "txt", "workspace/../../etc/passwd",
+         "0" * 64, 9, now_iso()),
+    )
+
+    status, ctype, payload = await _route(cc, "GET", "/api/mission/mission_uji/artifacts.zip")
+    assert status == "200 OK"
+    assert ctype == "application/zip"
+    with zipfile.ZipFile(BytesIO(payload)) as zf:
+        assert set(zf.namelist()) == {"assets/images/a.png", "assets/models/m.glb"}
+        assert zf.read("assets/images/a.png") == b"png-bytes"
+
+    status, _, _ = await _route(cc, "GET", "/api/mission/tidak-ada/artifacts.zip")
+    assert status == "404 Not Found"
+
+    cc._cfg.zip_max_total_bytes = 4  # picu batas total
+    status, _, _ = await _route(cc, "GET", "/api/mission/mission_uji/artifacts.zip")
+    assert status == "413 Payload Too Large"
+
+
 # ---------------------------------------------------------------- POST misi
 
 
@@ -347,11 +482,13 @@ async def test_static_dan_404(cc: ControlCenter) -> None:
     assert status == "200 OK"
     assert "text/html" in ctype
     assert b"MAIS Control Center" in payload
-    assert b"/app.css" in payload and b"/app.js" in payload and b"/dag.js" in payload
+    assert b"/app.css" in payload and b"/app.js" in payload and b"/glb_viewer.js" in payload
 
     status, ctype, _ = await _route(cc, "GET", "/app.css")
     assert status == "200 OK" and "text/css" in ctype
     status, ctype, _ = await _route(cc, "GET", "/app.js")
+    assert "javascript" in ctype
+    status, ctype, _ = await _route(cc, "GET", "/glb_viewer.js")
     assert "javascript" in ctype
     status, ctype, _ = await _route(cc, "GET", "/favicon.svg")
     assert "svg" in ctype
@@ -361,6 +498,8 @@ async def test_static_dan_404(cc: ControlCenter) -> None:
         assert status == "404 Not Found", path
     status, _, _ = await _route(cc, "DELETE", "/api/missions")
     assert status == "405 Method Not Allowed"
+    status, _, _ = await _route(cc, "GET", "/dag.js")  # dihapus bersama UI lama
+    assert status == "404 Not Found"
 
 
 async def test_healthz_dan_config(cc: ControlCenter) -> None:
