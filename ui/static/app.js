@@ -1,4 +1,11 @@
-/* app.js — MAIS Control Center (SPA vanilla; tanpa framework, tanpa CDN). */
+/* app.js — MAIS Control Center · UI chat sederhana (pola z.ai).
+ *
+ * Sidebar kiri: chat baru + recent chats + status. Tengah: utas chat +
+ * komposer (lampiran berkas). Kanan: panel preview hasil (gambar, 3D GLB/STL/OBJ,
+ * teks/kode, audio, video, isi arsip zip/tar) — bisa dibuka/ditutup.
+ *
+ * Vanilla JS tanpa framework/CDN; polling ringan (tanpa SSE) supaya sederhana.
+ */
 "use strict";
 
 /* ================================================================ util */
@@ -6,7 +13,7 @@
 const $ = (sel, root) => (root || document).querySelector(sel);
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
-function escapeHtml(s) {
+function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
   ));
@@ -21,16 +28,6 @@ function fmtBytes(n) {
   return n.toFixed(n >= 100 ? 0 : 1) + " " + units[i];
 }
 
-function fmtNum(n) {
-  if (n === null || n === undefined) return "–";
-  n = Number(n);
-  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
-  if (n >= 1e3) return (n / 1e3).toFixed(1) + "rb";
-  return String(n);
-}
-
-function fmtMs(n) { return n === null || n === undefined ? "–" : fmtNum(n) + " ms"; }
-
 function relTime(iso) {
   if (!iso) return "–";
   const t = Date.parse(iso);
@@ -43,13 +40,9 @@ function relTime(iso) {
   return new Date(t).toLocaleDateString("id-ID");
 }
 
-function fmtClock(d) {
-  return d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-}
-
 function shortId(id) {
   const s = String(id || "");
-  return s.length > 18 ? s.slice(0, 18) + "…" : s;
+  return s.length > 14 ? s.slice(0, 14) + "…" : s;
 }
 
 function toast(message, kind) {
@@ -59,27 +52,9 @@ function toast(message, kind) {
   $("#toasts").appendChild(el);
   setTimeout(() => {
     el.style.opacity = "0";
-    el.style.transition = "opacity .3s";
     setTimeout(() => el.remove(), 320);
-  }, 3800);
+  }, 4200);
 }
-
-/* ================================================================ api */
-
-const state = {
-  status: null,
-  events: [],           // buffer event (terbaru dulu)
-  lastEventId: "",
-  eventKinds: new Set(),
-  paused: false,
-  missions: [],
-  currentMission: null,
-  currentDetail: null,
-  view: "overview",
-  detailTimer: null,
-  sse: null,
-  sseRetry: 0,
-};
 
 async function api(path, options) {
   const res = await fetch(path, options);
@@ -87,737 +62,752 @@ async function api(path, options) {
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
   if (!res.ok) {
-    const msg = (data && data.error) ? data.error : res.status + " " + res.statusText;
-    throw new Error(msg);
+    throw new Error((data && data.error) || res.status + " " + res.statusText);
   }
   return data;
 }
 
-/* ================================================================ SSE event */
+/* ================================================================ state */
 
-function setConn(live, label) {
-  const conn = $("#conn");
-  conn.classList.toggle("live", !!live);
-  $("#conn-label").textContent = label;
-}
-
-function connectEvents() {
-  if (state.sse) { state.sse.close(); state.sse = null; }
-  const url = "/api/events/stream" + (state.lastEventId
-    ? "?after_id=" + encodeURIComponent(state.lastEventId) : "");
-  const es = new EventSource(url);
-  state.sse = es;
-  es.onopen = () => {
-    state.sseRetry = 0;
-    setConn(true, "terhubung — live");
-    $("#live-dot").classList.add("live-dot");
-  };
-  es.onmessage = (ev) => {
-    try {
-      const row = JSON.parse(ev.data);
-      if (row.id) state.lastEventId = row.id;
-      receiveEvent(row);
-    } catch { /* baris rusak diabaikan */ }
-  };
-  es.onerror = () => {
-    setConn(false, "menghubungkan… (ulang)");
-    $("#live-dot").classList.remove("live-dot");
-    es.close();
-    state.sse = null;
-    state.sseRetry = Math.min(state.sseRetry + 1, 6);
-    setTimeout(connectEvents, 800 * state.sseRetry);
-  };
-}
-
-function receiveEvent(row) {
-  state.events.unshift(row);
-  if (state.events.length > 2000) state.events.length = 2000;
-  if (row.kind) {
-    if (!state.eventKinds.has(row.kind)) {
-      state.eventKinds.add(row.kind);
-      refreshKindOptions();
-    }
-  }
-  if (!state.paused && !state._hover) renderEvents();
-  scheduleOverviewRefresh();
-}
-
-async function primeEvents() {
-  try {
-    const rows = await api("/api/events?limit=150");
-    state.events = rows;
-    state.lastEventId = rows.length ? rows[0].id : "";
-    rows.forEach((r) => r.kind && state.eventKinds.add(r.kind));
-    refreshKindOptions();
-    renderEvents(true);
-  } catch { /* DB kosong/belum siap */ }
-}
-
-/* ================================================================ router */
-
-const VIEW_TITLES = {
-  overview: "Ringkasan", missions: "Misi", mission: "Detail Misi",
-  events: "Aliran Event", models: "Model Mesh", artifacts: "Artifact",
-  system: "Sistem",
+const state = {
+  chats: [],
+  currentId: null,
+  detail: null,
+  detailJson: "",
+  prevStatus: {},
+  attachments: [],        // {file, name, size} menunggu dikirim
+  uploading: false,
+  chatTimer: null,
+  listTimer: null,
+  statusTimer: null,
+  preview: {
+    open: false,
+    item: null,           // artifact / pseudo-artifact yang sedang dilihat
+    viewer: null,         // handle MAIS3D aktif
+  },
+  sending: false,
+  _lastPoll: 0,
 };
 
-function switchView(view) {
-  state.view = view;
-  $$(".view").forEach((s) => s.classList.remove("active"));
-  const target = $("#view-" + (view === "mission" ? "mission" : view));
-  if (target) target.classList.add("active");
-  $$("#nav a").forEach((a) => a.classList.toggle(
-    "active", a.dataset.view === view || (view === "mission" && a.dataset.view === "missions")
-  ));
-  $("#view-title").textContent = VIEW_TITLES[view] || view;
-  if (view !== "mission") {
-    clearInterval(state.detailTimer);
-    state.detailTimer = null;
-  }
-  if (view === "overview") refreshOverview();
-  if (view === "missions") refreshMissions();
-  if (view === "models") refreshModels();
-  if (view === "artifacts") refreshArtifacts();
-  if (view === "system") refreshSystem();
-  if (view === "events") renderEvents(true);
-}
+const ACTIVE_STATUSES = new Set(["planning", "running", "paused"]);
 
-function route() {
-  const hash = location.hash || "#/overview";
-  const parts = hash.replace(/^#\//, "").split("/");
-  if (parts[0] === "mission" && parts[1]) {
-    openMission(decodeURIComponent(parts[1]));
-  } else if (VIEW_TITLES[parts[0]] && parts[0] !== "mission") {
-    switchView(parts[0]);
-  } else {
-    location.hash = "#/overview";
-  }
-}
-window.addEventListener("hashchange", route);
+const STATUS_LABEL = {
+  planning: "merencanakan", running: "berjalan", paused: "jeda",
+  completed: "selesai", failed: "gagal", deferred_next_session: "ditunda",
+};
 
-/* ================================================================ ringkasan */
+const NODE_ICON = {
+  pending: "○", ready: "◔", running: "◐", verifying: "◓", passed: "●",
+  failed: "✕", blocked: "⛔", interrupted: "⏸", dead_letter: "☠", deferred: "↪",
+};
 
-let ovTimer = null;
-function scheduleOverviewRefresh() {
-  if (ovTimer) return;
-  ovTimer = setTimeout(() => {
-    ovTimer = null;
-    if (state.view === "overview") refreshOverview();
-  }, 900);
-}
+const SUGGESTIONS = [
+  { ico: "🕹", title: "Game prototype", sub: "tower-defense mini dengan 5 menara",
+    goal: "buat game tower defense prototype: riset mekanik, kode pygame, aset menara 2D, aset musuh 3D, musik latar, QA balans" },
+  { ico: "⌨️", title: "Kode + unit test", sub: "CLI util dengan pytest",
+    goal: "tulis util CLI fizzbuzz lengkap dengan unit test pytest" },
+  { ico: "📊", title: "Riset topik", sub: "ringkasan teknologi terkini",
+    goal: "riset singkat: perbandingan arsitektur multi-agent framework 2026, output laporan markdown" },
+  { ico: "🧊", title: "Aset 3D", sub: "model low-poly untuk game",
+    goal: "buat aset 3D musuh low-poly bergaya kartun untuk game, format GLB, dengan validasi mesh" },
+];
 
-async function refreshOverview() {
-  let st;
-  try { st = await api("/api/status"); } catch { return; }
-  state.status = st;
-  renderOverview(st);
-}
+/* ================================================================ sidebar */
 
-function renderOverview(st) {
-  const m = st.missions, n = st.nodes;
-  const nodeTotal = Object.values(n).reduce((a, b) => a + b, 0);
-  const passRate = nodeTotal ? Math.round(((n.passed || 0) / nodeTotal) * 100) : 0;
-  const errRate = st.llm_1h.calls ? Math.round((st.llm_1h.errors / st.llm_1h.calls) * 100) : 0;
-
-  const cards = [
-    { label: "Misi inflight", value: m.inflight, sub: `${m.total} total · ${m.by_status.completed || 0} selesai`, cls: m.inflight ? "info" : "" },
-    { label: "Node passed", value: (n.passed || 0) + " / " + nodeTotal, sub: `progres ${passRate}%`, cls: "ok" },
-    { label: "Node gagal", value: (n.failed || 0) + (n.dead_letter ? " + " + n.dead_letter + " DLQ" : ""), sub: (n.blocked || 0) + " blocked", cls: (n.failed || n.dead_letter) ? "err" : "" },
-    { label: "Panggilan LLM 1j", value: fmtNum(st.llm_1h.calls), sub: `${st.llm_1h.errors} error (${errRate}%)`, cls: errRate > 10 ? "err" : "" },
-    { label: "Token 1j", value: fmtNum(st.tokens_1h.in + st.tokens_1h.out), sub: `↑${fmtNum(st.tokens_1h.in)} ↓${fmtNum(st.tokens_1h.out)}`, cls: "violet" },
-    { label: "Ladder sentinel", value: st.ladder.level, sub: st.ladder.paused ? "PAUSED" : "aktif", cls: st.ladder.level === "L0" ? "ok" : "warn" },
-  ];
-  $("#ov-stats").innerHTML = cards.map((c) => `
-    <div class="stat ${c.cls}">
-      <div class="label">${c.label}</div>
-      <div class="value">${escapeHtml(c.value)}</div>
-      <div class="sub">${escapeHtml(c.sub)}</div>
-    </div>`).join("");
-
-  renderQueue(st);
-  renderEventMini($("#ov-events"), state.events.slice(0, 12));
-  renderKeyChips($("#ov-keys"), st.keys || []);
-  drawSpark(st.metrics || []);
-}
-
-function renderQueue(st) {
-  const lanes = st.queue || {};
-  const entries = Object.entries(lanes);
-  const max = Math.max(1, ...entries.map(([, v]) => v));
-  const total = entries.reduce((a, b) => a + b[1], 0);
-  $("#ov-queue").innerHTML = `
-    <div class="kv-row"><span>total antrean</span><b class="mono">${total}</b></div>
-    <div class="kv-row"><span>ladder</span><b class="mono">${escapeHtml(st.ladder.level)}${st.ladder.paused ? " · PAUSED" : ""}</b></div>
-    ${entries.length === 0 ? '<div class="empty">antrean kosong — semua node tertangani</div>'
-      : entries.map(([lane, v]) => `
-        <div class="kv-row"><span class="mono">${escapeHtml(lane)}</span>
-          <span style="display:flex;align-items:center;gap:8px">
-            <span class="progress" style="min-width:90px"><i style="width:${Math.round((v / max) * 100)}%"></i></span>
-            <b class="mono">${v}</b>
-          </span></div>`).join("")}`;
-}
-
-function renderKeyChips(el, keys) {
-  if (!keys.length) {
-    el.innerHTML = '<div class="empty">key pool belum terisi (config/keys.env)</div>';
-    return;
-  }
-  el.innerHTML = '<div class="key-chips">' + keys.map((k) => `
-    <div class="key-chip">
-      <div class="k-head"><span class="mono muted">key #${k.key_idx}</span>
-        <span class="badge ${escapeHtml(k.status || "")}">${escapeHtml(k.status || "-")}</span></div>
-      <div class="muted small mono">${Math.round(k.capacity_rpm || 0)} rpm · 429×${k.consecutive_429 || 0}</div>
-      <div class="faint small">dipakai ${relTime(k.last_used_at)}</div>
-    </div>`).join("") + "</div>";
-}
-
-function drawSpark(metrics) {
-  const canvas = $("#ov-canvas");
-  const wrap = $("#ov-spark");
-  const dpr = window.devicePixelRatio || 1;
-  const w = wrap.clientWidth || 600, h = wrap.clientHeight || 150;
-  canvas.width = w * dpr; canvas.height = h * dpr;
-  const ctx = canvas.getContext("2d");
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, w, h);
-  if (!metrics.length) {
-    ctx.fillStyle = "#5b6475"; ctx.font = "12px system-ui";
-    ctx.fillText("belum ada baris metrics_hourly", 14, h / 2);
-    return;
-  }
-  const padL = 34, padR = 8, padT = 10, padB = 18;
-  const cw = w - padL - padR, ch = h - padT - padB;
-  const n = metrics.length;
-  const maxCalls = Math.max(1, ...metrics.map((r) => r.total_calls || 0));
-  const x = (i) => padL + (i / Math.max(1, n - 1)) * cw;
-  const yCalls = (v) => padT + ch - (v / maxCalls) * ch;
-
-  // garis bantu + label sumbu
-  ctx.strokeStyle = "#1f2634"; ctx.fillStyle = "#5b6475"; ctx.font = "10px ui-monospace";
-  for (let g = 0; g <= 3; g++) {
-    const yy = padT + (ch * g) / 3;
-    ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(w - padR, yy); ctx.stroke();
-    ctx.fillText(String(Math.round(maxCalls * (1 - g / 3))), 4, yy + 3);
-  }
-
-  // area total_calls (gradasi sian)
-  const grad = ctx.createLinearGradient(0, padT, 0, padT + ch);
-  grad.addColorStop(0, "rgba(34,211,238,0.32)");
-  grad.addColorStop(1, "rgba(34,211,238,0.02)");
-  ctx.beginPath();
-  metrics.forEach((r, i) => { const yy = yCalls(r.total_calls || 0); i ? ctx.lineTo(x(i), yy) : ctx.moveTo(x(0), yy); });
-  ctx.lineTo(x(n - 1), padT + ch); ctx.lineTo(x(0), padT + ch); ctx.closePath();
-  ctx.fillStyle = grad; ctx.fill();
-  ctx.beginPath();
-  metrics.forEach((r, i) => { const yy = yCalls(r.total_calls || 0); i ? ctx.lineTo(x(i), yy) : ctx.moveTo(x(0), yy); });
-  ctx.strokeStyle = "#22d3ee"; ctx.lineWidth = 1.8; ctx.stroke();
-
-  // garis calls_429 (merah tipis, skala sama)
-  ctx.beginPath();
-  metrics.forEach((r, i) => { const yy = yCalls(r.calls_429 || 0); i ? ctx.lineTo(x(i), yy) : ctx.moveTo(x(0), yy); });
-  ctx.strokeStyle = "rgba(248,113,113,0.85)"; ctx.lineWidth = 1.2; ctx.stroke();
-
-  // label jam awal/akhir
-  ctx.fillStyle = "#5b6475";
-  const first = String(metrics[0].hour || "").slice(11, 16), last = String(metrics[n - 1].hour || "").slice(11, 16);
-  ctx.fillText(first, padL, h - 5);
-  ctx.fillText(last, w - padR - ctx.measureText(last).width, h - 5);
-}
-
-/* ================================================================ misi */
-
-async function refreshMissions() {
-  let rows;
-  try { rows = await api("/api/missions?limit=100"); } catch { return; }
-  state.missions = rows;
-  renderMissions();
-}
-
-function renderMissions() {
-  const q = ($("#mission-filter").value || "").toLowerCase();
-  const rows = state.missions.filter((m) => !q
-    || (m.goal || "").toLowerCase().includes(q)
-    || (m.id || "").toLowerCase().includes(q)
-    || (m.status || "").includes(q));
-  $("#mission-count").textContent = rows.length + " / " + state.missions.length + " misi";
-  const tbody = $("#mission-tbody");
+function renderSidebar() {
+  const q = $("#chat-search").value || "";
+  const qLower = q.toLowerCase();
+  const list = $("#chat-list");
+  const rows = state.chats.filter((c) => !qLower
+    || (c.goal || "").toLowerCase().includes(qLower)
+    || (c.id || "").toLowerCase().includes(qLower)
+    || (c.status || "").includes(qLower));
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="7"><div class="empty"><div class="big">◇</div>
-      belum ada misi — kirim lewat tombol <b>＋ Misi Baru</b> atau <code>mais plan</code></div></td></tr>`;
+    list.innerHTML = '<div class="chat-empty">' + (q
+      ? "tidak ada chat yang cocok"
+      : "belum ada chat — tulis misi pertamamu di bawah") + "</div>";
     return;
   }
-  tbody.innerHTML = rows.map((m) => {
-    const passed = m.node_counts.passed || 0;
-    const pct = m.node_total ? Math.round((passed / m.node_total) * 100) : 0;
-    return `<tr class="clickable" data-id="${escapeHtml(m.id)}">
-      <td><div class="mono">${shortId(m.id)}</div><div class="muted small" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(m.goal || "")}</div></td>
-      <td><span class="badge ${escapeHtml(m.status)}">${escapeHtml(m.status)}</span></td>
-      <td>${m.complexity ? `<span class="badge ${escapeHtml(m.complexity)}">${escapeHtml(m.complexity)}</span>` : '<span class="faint">–</span>'}</td>
-      <td><div style="display:flex;align-items:center;gap:8px">
-        <span class="progress"><i style="width:${pct}%"></i></span>
-        <span class="mono small muted">${passed}/${m.node_total}</span></div></td>
-      <td class="mono small muted">${fmtNum(m.spent_tokens)} / ${fmtNum(m.budget_tokens)}</td>
-      <td class="muted small">${relTime(m.created_at)}</td>
-      <td><button class="btn ghost small" data-open="${escapeHtml(m.id)}">buka →</button></td>
-    </tr>`;
+  list.innerHTML = rows.map((c) => {
+    const st = c.status || "";
+    return '<div class="chat-item' + (c.id === state.currentId ? " active" : "") + """
+      + ' data-id="' + esc(c.id) + '" title="' + esc(c.goal || c.id) + '">'
+      + '<span class="chat-dot ' + esc(st) + '"></span>'
+      + '<div class="chat-item-body">'
+      + '<div class="chat-item-title">' + esc(c.goal || shortId(c.id)) + "</div>"
+      + '<div class="chat-item-time">' + (STATUS_LABEL[st] || st) + " · " + relTime(c.created_at) + "</div>"
+      + "</div></div>";
   }).join("");
-  $$("#mission-tbody tr.clickable").forEach((tr) => {
-    tr.addEventListener("click", () => location.hash = "#/mission/" + tr.dataset.id);
+  $$("#chat-list .chat-item").forEach((el) => {
+    el.addEventListener("click", () => openChat(el.dataset.id));
   });
 }
 
-async function openMission(id) {
-  switchView("mission");
-  clearInterval(state.detailTimer);
-  let detail;
-  try { detail = await api("/api/mission/" + encodeURIComponent(id)); }
-  catch (e) { toast("misi tidak ditemukan: " + e.message, "err"); location.hash = "#/missions"; return; }
-  state.currentDetail = detail;
-  renderMissionDetail(detail);
-  state.detailTimer = setInterval(async () => {
-    if (state.view !== "mission") return;
-    try {
-      state.currentDetail = await api("/api/mission/" + encodeURIComponent(id));
-      renderMissionDetail(state.currentDetail);
-    } catch { /* misi dihapus — biarkan tampilan terakhir */ }
-  }, 3000);
+async function refreshChats() {
+  try {
+    state.chats = await api("/api/missions?limit=100");
+    renderSidebar();
+    scheduleListTimer();
+  } catch { /* server belum siap — coba lagi di tick berikutnya */ }
 }
 
-function renderMissionDetail(d) {
-  const m = d.mission;
-  const counts = {};
-  d.nodes.forEach((n) => { counts[n.state] = (counts[n.state] || 0) + 1; });
-  $("#mission-head").innerHTML = `
-    <div>
-      <div class="mono muted small">${escapeHtml(m.id)}</div>
-      <div style="font-weight:600;max-width:60vw">${escapeHtml((m.raw_input || "").slice(0, 160))}</div>
-      <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
-        <span class="badge ${escapeHtml(m.status)}">${escapeHtml(m.status)}</span>
-        ${m.complexity ? `<span class="badge ${escapeHtml(m.complexity)}">${escapeHtml(m.complexity)}</span>` : ""}
-        <span class="chip">${d.nodes.length} node</span>
-        <span class="chip">${fmtNum(m.spent_tokens)} / ${fmtNum(m.budget_tokens)} token</span>
-        <span class="chip">${relTime(m.created_at)}</span>
-      </div>
-    </div>`;
-  MAISDAG.render($("#mission-dag"), d.nodes, d.edges, (n) => showNodeDrawer(n, d));
-  $("#mission-nodes-count").textContent = d.nodes.length + " node";
-  $("#mission-nodes-tbody").innerHTML = d.nodes.map((n) => `
-    <tr class="clickable" data-node="${escapeHtml(n.id)}">
-      <td><div class="mono">${shortId(n.id)}</div><div class="muted small">${escapeHtml(n.title || "")}</div></td>
-      <td><span class="chip">${escapeHtml(n.node_type)}</span></td>
-      <td><span class="badge ${escapeHtml(n.state)}">${escapeHtml(n.state)}</span></td>
-      <td class="mono">${n.attempt || 0}</td>
-      <td class="mono small muted">${escapeHtml(n.assigned_worker || "–")}</td>
-      <td class="mono small muted">${escapeHtml((n.model_used || "–").split("/").pop())}</td>
-    </tr>`).join("") || '<tr><td colspan="6"><div class="empty">belum ada node</div></td></tr>';
-  $$("#mission-nodes-tbody tr[data-node]").forEach((tr) => {
-    tr.addEventListener("click", () => {
-      const node = d.nodes.find((n) => n.id === tr.dataset.node);
-      if (node) showNodeDrawer(node, d);
-    });
-  });
-  $("#mission-llm-tbody").innerHTML = d.llm_calls.map((c) => `
-    <tr>
-      <td class="mono small">${escapeHtml(c.model.split("/").pop())}</td>
-      <td>${c.http_status ? `<span class="badge ${c.http_status < 400 ? "passed" : "failed"}">${c.http_status}</span>` : "–"}</td>
-      <td class="mono small">${fmtMs(c.latency_ms)}</td>
-      <td class="mono small muted">↑${fmtNum(c.prompt_tokens)} ↓${fmtNum(c.output_tokens)}</td>
-      <td class="muted small">${relTime(c.started_at)}</td>
-    </tr>`).join("") || '<tr><td colspan="5"><div class="empty">belum ada panggilan LLM</div></td></tr>';
-  renderArtifactCards($("#mission-artifacts"), d.artifacts, true);
-  renderEventMini($("#mission-events"), d.events_related || []);
+function scheduleListTimer() {
+  clearInterval(state.listTimer);
+  const anyActive = state.chats.some((c) => ACTIVE_STATUSES.has(c.status));
+  state.listTimer = setInterval(refreshChats, anyActive ? 4000 : 20000);
 }
 
-function showNodeDrawer(node, detail) {
-  $("#drawer-title").textContent = node.id;
-  const deps = detail.edges.filter((e) => e.dst_node === node.id).map((e) => e.src_node);
-  const dependents = detail.edges.filter((e) => e.src_node === node.id).map((e) => e.dst_node);
-  const depNames = (ids) => ids.map((id) => {
-    const n = detail.nodes.find((x) => x.id === id);
-    return `<div class="mono small muted">↳ ${shortId(id)} ${n ? "· " + escapeHtml(n.title || n.node_type) : ""}</div>`;
-  }).join("") || '<div class="faint small">tidak ada</div>';
-  $("#drawer-body").innerHTML = `
-    <div><h4>judul</h4><div>${escapeHtml(node.title || "–")}</div></div>
-    <div><h4>tipe · status</h4>
-      <span class="chip">${escapeHtml(node.node_type)}</span>
-      <span class="badge ${escapeHtml(node.state)}">${escapeHtml(node.state)}</span></div>
-    <div><h4>percobaan · versi</h4><div class="mono">attempt ${node.attempt || 0} · v${node.version || 1}</div></div>
-    <div><h4>worker · model</h4><div class="mono small">${escapeHtml(node.assigned_worker || "–")}<br>${escapeHtml(node.model_used || "–")}</div></div>
-    <div><h4>ringkasan hasil</h4><div class="small">${escapeHtml(node.result_summary || "belum ada")}</div></div>
-    <div><h4>kriteria penerimaan</h4>
-      ${(node.acceptance_criteria || []).map((c) => `<div class="small muted">• ${escapeHtml(c)}</div>`).join("") || '<div class="faint small">–</div>'}</div>
-    <div><h4>bergantung pada</h4>${depNames(deps)}</div>
-    <div><h4>menunggu node ini</h4>${depNames(dependents)}</div>`;
-  $("#drawer").classList.remove("hidden");
-  requestAnimationFrame(() => $("#drawer").classList.add("open"));
-}
-
-function closeDrawer() {
-  $("#drawer").classList.remove("open");
-  setTimeout(() => $("#drawer").classList.add("hidden"), 240);
-}
-
-/* ================================================================ event */
-
-function refreshKindOptions() {
-  const sel = $("#event-kind");
-  const current = sel.value;
-  const kinds = Array.from(state.eventKinds).sort();
-  sel.innerHTML = '<option value="">semua kind</option>'
-    + kinds.map((k) => `<option${k === current ? " selected" : ""}>${escapeHtml(k)}</option>`).join("");
-}
-
-function eventMatches(row) {
-  const kind = $("#event-kind").value;
-  const sev = $("#event-severity").value;
-  const q = ($("#event-filter").value || "").toLowerCase();
-  if (kind && row.kind !== kind) return false;
-  if (sev && row.severity !== sev) return false;
-  if (q) {
-    const hay = (row.kind + " " + row.severity + " "
-      + JSON.stringify(row.payload || {})).toLowerCase();
-    if (!hay.includes(q)) return false;
+/* status kesehatan di footer sidebar */
+async function refreshStatus() {
+  try {
+    const st = await api("/api/status");
+    $("#conn").classList.add("live");
+    $("#conn-label").textContent = "terhubung · lokal";
+    const inflight = st.missions ? st.missions.inflight : 0;
+    $("#side-health").innerHTML =
+      '<span class="chip">' + esc(st.ladder ? st.ladder.level : "L0") + "</span>"
+      + '<span class="chip">' + inflight + " aktif</span>"
+      + '<span class="chip">' + (st.missions ? st.missions.total : 0) + " chat</span>";
+  } catch {
+    $("#conn").classList.remove("live");
+    $("#conn-label").textContent = "terputus — coba lagi…";
   }
-  return true;
 }
 
-function eventRow(row, mini) {
-  const payload = row.payload === null || row.payload === undefined ? ""
-    : (typeof row.payload === "string" ? row.payload : JSON.stringify(row.payload));
-  return `<div class="event-row sev-${escapeHtml(row.severity)}" title="${escapeHtml(payload)}">
-    <span class="ts">${escapeHtml(row.ts)}</span>
-    <span class="kind">${escapeHtml(row.kind)}</span>
-    ${mini ? "" : `<span><span class="badge ${escapeHtml(row.severity)}">${escapeHtml(row.severity)}</span></span>`}
-    <span class="payload">${escapeHtml(payload)}</span>
-  </div>`;
-}
+/* ================================================================ thread */
 
-function renderEvents() {
-  const list = $("#events-list");
-  const rows = state.events.filter(eventMatches).slice(0, 400);
-  list.innerHTML = rows.length
-    ? rows.map((r) => eventRow(r)).join("")
-    : '<div class="empty"><div class="big">◌</div>belum ada event yang cocok</div>';
-}
+function nodeStateIcon(s) { return NODE_ICON[s] || "○"; }
 
-function renderEventMini(el, rows) {
-  el.innerHTML = rows.length
-    ? rows.map((r) => eventRow(r, true)).join("")
-    : '<div class="empty small">belum ada event</div>';
-}
+function isDone(n) { return ["passed", "failed", "dead_letter"].includes(n.state); }
 
-/* ================================================================ model */
+function renderThread() {
+  const d = state.detail;
+  if (!d) return;
+  const m = d.mission;
+  const raw = String(m.raw_input || "");
+  const sep = "\n\nLampiran berkas:";
+  let goalText = raw;
+  let lampiran = null;
+  if (raw.includes(sep)) {
+    const idx = raw.indexOf(sep);
+    goalText = raw.slice(0, idx);
+    lampiran = raw.slice(idx + sep.length).split(",").map((s) => s.trim()).filter(Boolean);
+  }
+  const nodes = d.nodes || [];
+  const total = nodes.length;
+  const done = nodes.filter(isDone).length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  const active = ACTIVE_STATUSES.has(m.status);
+  const statusLabel = STATUS_LABEL[m.status] || m.status;
 
-async function refreshModels() {
-  let data;
-  try { data = await api("/api/models"); } catch { return; }
-  $("#model-tbody").innerHTML = (data.models || []).map((r) => {
-    const errPct = r.calls ? Math.round((r.errors / r.calls) * 100) : 0;
-    return `<tr>
-      <td class="mono small">${escapeHtml(r.model)}</td>
-      <td class="mono">${fmtNum(r.calls)}</td>
-      <td>${r.errors ? `<span class="badge failed">${r.errors} (${errPct}%)</span>` : '<span class="badge passed">0</span>'}</td>
-      <td class="mono small">${fmtMs(r.latency_p50_ms)}</td>
-      <td class="mono small">${fmtMs(r.latency_p99_ms)}</td>
-      <td class="mono small muted">${fmtNum(r.tokens_in)}</td>
-      <td class="mono small muted">${fmtNum(r.tokens_out)}</td>
-      <td class="muted small">${relTime(r.last_at)}</td>
-    </tr>`;
-  }).join("") || '<tr><td colspan="8"><div class="empty">belum ada panggilan LLM tercatat</div></td></tr>';
-  $("#model-keys-tbody").innerHTML = (data.keys || []).map((k) => `
-    <tr>
-      <td class="mono">#${k.key_idx}</td>
-      <td><span class="badge ${escapeHtml(k.status)}">${escapeHtml(k.status)}</span></td>
-      <td class="mono">${Math.round(k.capacity_rpm || 0)}</td>
-      <td class="mono">${k.consecutive_429 || 0}</td>
-      <td class="muted small">${relTime(k.last_used_at)}</td>
-    </tr>`).join("") || '<tr><td colspan="5"><div class="empty">key pool kosong</div></td></tr>';
-  $("#model-health-tbody").innerHTML = (data.health || []).map((h) => `
-    <tr>
-      <td class="mono small">${escapeHtml(h.model)}</td>
-      <td><span class="badge ${escapeHtml(h.breaker)}">${escapeHtml(h.breaker)}</span></td>
-      <td class="mono small">${Math.round((h.err_rate_15m || 0) * 100) / 100}%</td>
-      <td class="mono small">${fmtMs(h.p95_latency)}</td>
-    </tr>`).join("") || '<tr><td colspan="4"><div class="empty">belum ada data model_health</div></td></tr>';
+  let html = "";
+
+  /* pesan pengguna */
+  html += '<div class="msg msg-user"><div class="bubble">'
+    + esc(goalText)
+    + (lampiran && lampiran.length
+      ? '<div class="attach-chips">' + lampiran.map((name) =>
+          '<span class="attach-chip" title="' + esc(name) + '">📎 <span>' + esc(name) + "</span></span>").join("") + "</div>"
+      : "")
+    + "</div></div>";
+
+  /* pesan asisten: kartu progres */
+  const spin = active ? '<span class="spin">◐</span>' : "";
+  html += '<div class="msg"><div class="msg-avatar">'
+    + '<svg viewBox="0 0 32 32"><path d="M16 2 29 9v14L16 30 3 23V9z" fill="none" stroke="#22d3ee" stroke-width="2.4"/><circle cx="16" cy="16" r="3.2" fill="#22d3ee"/><circle cx="8" cy="11" r="1.7" fill="#a78bfa"/><circle cx="24" cy="11" r="1.7" fill="#a78bfa"/><circle cx="8" cy="21" r="1.7" fill="#a78bfa"/><circle cx="24" cy="21" r="1.7" fill="#a78bfa"/></svg>'
+    + "</div>"
+    + '<div class="msg-body"><div class="prog-card">';
+  html += '<div class="prog-head">'
+    + '<span class="title">Misi ' + shortId(m.id) + "</span>"
+    + '<span class="badge ' + esc(m.status) + '">' + spin + " " + esc(statusLabel) + "</span>"
+    + (m.complexity ? '<span class="badge neutral">' + esc(m.complexity) + "</span>" : "")
+    + '<span class="badge neutral">' + done + "/" + total + " node</span>"
+    + '<span class="badge neutral">' + Math.round((m.spent_tokens || 0) / 100) / 10 + "rb token</span>"
+    + "</div>";
+  html += '<div class="prog-track"><i style="width:' + pct + '%"></i></div>';
+  html += '<div class="node-list">' + (total ? nodes.map((n) =>
+      '<div class="node-row st-' + esc(n.state) + '">'
+      + '<span class="node-state-ico">' + nodeStateIcon(n.state) + "</span>"
+      + '<span class="node-title" title="' + esc(n.title || "") + '">' + esc(n.title || n.node_type) + "</span>"
+      + '<span class="node-type">' + esc(n.node_type) + "</span>"
+      + "</div>").join("")
+    : '<div class="chat-empty">menyusun rencana DAG…</div>') + "</div>";
+  const acts = (d.events_related || []).slice(0, 8);
+  if (acts.length) {
+    html += '<div class="prog-activity"><h4>aktivitas</h4>'
+      + acts.map((ev) => {
+        const p = typeof ev.payload === "object" ? JSON.stringify(ev.payload) : String(ev.payload || "");
+        return '<div class="act-row"><span class="ts mono">' + esc(String(ev.ts || "").slice(11, 19)) + "</span>"
+          + '<span class="kind">' + esc(ev.kind) + "</span>"
+          + '<span class="desc muted" title="' + esc(p) + '">' + esc(p.slice(0, 90)) + "</span></div>";
+      }).join("") + "</div>";
+  }
+  html += "</div>"; // /prog-card
+
+  /* pesan asisten: hasil akhir */
+  if (!active && total > 0) {
+    const arts = d.artifacts || [];
+    if (m.status === "completed") {
+      html += '<div style="margin-top:14px"><div class="result-head"><span class="ico">✅</span>'
+        + "<span>Misi selesai — <b>" + arts.length + "</b> artifact dihasilkan.</span></div>"
+        + renderArtifactGrid(arts) + "</div>";
+    } else if (m.status === "failed") {
+      html += '<div style="margin-top:14px"><div class="result-head"><span class="ico">❌</span>'
+        + "<span>Misi gagal setelah " + done + " node. Coba ulangi dengan goal yang lebih spesifik.</span></div></div>";
+    } else {
+      html += '<div style="margin-top:14px"><div class="result-head"><span class="ico">⏸</span>'
+        + "<span>Misi " + esc(statusLabel) + " — lanjutkan lewat terminal <code class=\"mono\">mais resume</code>.</span></div></div>";
+    }
+  }
+  html += "</div></div>"; // /msg-body /msg
+
+  const box = $("#messages");
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  box.innerHTML = html;
+  if (nearBottom) box.scrollTop = box.scrollHeight;
 }
 
 /* ================================================================ artifact */
 
-const KIND_GLYPH = {
-  png: "🖼", jpg: "🖼", webp: "🖼", glb: "🧊", mp4: "🎬",
-  wav: "🎵", mp3: "🎵", code_patch: "🧩", md_report: "📄",
-};
-const IMAGE_KINDS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg"]);
-const AUDIO_KINDS = new Set(["wav", "mp3", "ogg"]);
-const VIDEO_KINDS = new Set(["mp4", "webm"]);
-
-function artifactCard(a) {
-  const glyph = KIND_GLYPH[a.kind] || "📦";
-  let media;
-  if (IMAGE_KINDS.has(a.kind)) {
-    media = `<img loading="lazy" src="${a.url}" alt="${escapeHtml(a.path)}">`;
-  } else if (AUDIO_KINDS.has(a.kind)) {
-    media = `<div style="padding:8px"><audio controls preload="none" src="${a.url}"></audio></div>`;
-  } else if (VIDEO_KINDS.has(a.kind)) {
-    media = `<video controls preload="metadata" src="${a.url}"></video>`;
-  } else {
-    media = `<div class="kind-glyph">${glyph}</div>`;
+function artType(a) {
+  const name = String(a.path || a.name || "");
+  const base = name.split("/").pop() || name;
+  const ext = base.includes(".") ? base.split(".").pop().toLowerCase() : String(a.kind || "").toLowerCase();
+  if (["png", "jpg", "jpeg", "webp", "gif", "svg"].includes(ext)) return { cat: "image", ext };
+  if (["glb", "stl", "obj"].includes(ext)) return { cat: "3d", ext };
+  if (["wav", "mp3", "ogg", "flac", "m4a"].includes(ext)) return { cat: "audio", ext };
+  if (["mp4", "webm", "mov", "mkv"].includes(ext)) return { cat: "video", ext };
+  if (["zip", "tar", "gz", "tgz", "bz2", "xz", "rar", "7z"].includes(ext)) return { cat: "archive", ext };
+  if (["txt", "md", "json", "py", "js", "ts", "html", "css", "yml", "yaml",
+       "toml", "csv", "log", "sh", "xml", "sql", "cfg", "ini", "glsl"].includes(ext)) {
+    return { cat: "text", ext };
   }
-  const name = String(a.path || "").split("/").pop();
-  const mission = a.mission_id ? shortId(a.mission_id) : "";
-  return `<div class="artifact-card">
-    <div class="artifact-thumb">${media}</div>
-    <div class="artifact-meta">
-      <span class="name" title="${escapeHtml(a.path)}">${glyph} ${escapeHtml(name)}</span>
-      <span class="sub"><span class="mono">${escapeHtml(a.kind)}</span>
-        <span class="mono">${fmtBytes(a.bytes_size)}</span></span>
-      <span class="sub"><span class="faint">${mission}</span>
-        <a class="link" href="${a.url}" download="${escapeHtml(name)}">unduh ↓</a></span>
-    </div>
-  </div>`;
+  return { cat: "other", ext: ext || "?" };
 }
 
-function renderArtifactCards(el, artifacts) {
-  el.innerHTML = artifacts.length
-    ? artifacts.map(artifactCard).join("")
-    : '<div class="empty" style="grid-column:1/-1"><div class="big">⬡</div>belum ada artifact</div>';
+const CAT_ICON = { image: "🖼", "3d": "🧊", audio: "🎵", video: "🎬", archive: "🗜", text: "📄", other: "📦" };
+
+function renderArtifactGrid(arts) {
+  if (!arts.length) return "";
+  return '<div class="art-grid">' + arts.map((a) => {
+    const t = artType(a);
+    const name = String(a.path || "").split("/").pop() || a.id;
+    const thumb = t.cat === "image"
+      ? '<img loading="lazy" src="' + esc(a.url) + '" alt="' + esc(name) + '">'
+      : "<span>" + CAT_ICON[t.cat] + "</span>";
+    return '<div class="art-card" data-art="' + esc(a.id) + '">'
+      + '<div class="art-thumb">' + thumb + "</div>"
+      + '<div class="art-meta"><div class="art-name" title="' + esc(name) + '">' + esc(name) + "</div>"
+      + '<div class="art-sub"><span>' + esc(a.kind || t.ext) + "</span><span>" + fmtBytes(a.bytes_size) + "</span></div></div>"
+      + "</div>";
+  }).join("") + "</div>";
 }
 
-async function refreshArtifacts() {
-  let arts;
-  try { arts = await api("/api/artifacts"); } catch { return; }
-  const sel = $("#artifact-kind");
-  const current = sel.value;
-  const kinds = Array.from(new Set(arts.map((a) => a.kind))).sort();
-  sel.innerHTML = '<option value="">semua jenis</option>'
-    + kinds.map((k) => `<option${k === current ? " selected" : ""}>${escapeHtml(k)}</option>`).join("");
-  const filtered = arts.filter((a) => !sel.value || a.kind === sel.value);
-  $("#artifact-count").textContent = filtered.length + " artifact";
-  renderArtifactCards($("#artifact-grid"), filtered);
+function wireArtifactCards() {
+  $$("#messages .art-card").forEach((el) => {
+    el.addEventListener("click", () => {
+      const art = (state.detail && state.detail.artifacts || []).find((x) => x.id === el.dataset.art);
+      if (art) openPreview(art);
+    });
+  });
 }
 
-/* ================================================================ sistem */
+/* ================================================================ preview */
 
-async function refreshSystem() {
-  let cfg;
-  try { cfg = await api("/api/config"); } catch { return; }
-  const chainRow = (role, models) => `
-    <div class="chain-row"><span class="role">${escapeHtml(role)}</span>
-      <div class="chain-models">${models.map((m, i) =>
-        `<span class="chip${i === 0 ? " first" : ""}" title="${escapeHtml(m)}">${escapeHtml(String(m).split("/").pop())}</span>`).join("")}
-      </div></div>`;
-  $("#sys-chains").innerHTML = Object.entries(cfg.chains || {}).map(([r, m]) => chainRow(r, m)).join("");
-
-  const e = cfg.ensembles || {}, g = cfg.guardrails || {};
-  const flag = (label, on) => `<div class="flag${on ? " on" : ""}"><span class="led"></span>${label}${on ? "" : ' <span class="faint small">(off)</span>'}</div>`;
-  $("#sys-flags").innerHTML = [
-    flag("ensemble test-time-compute", e.enabled),
-    flag("cross-model GoT", e.got_cross_model),
-    flag(`vote ${e.vote_judges || 1} hakim`, Number(e.vote_judges) > 1),
-    flag("MoA riset", e.moa_enabled),
-    flag("complexity routing", e.complexity_gate),
-    flag("guardrails", g.enabled),
-    flag("prompt-injection", g.prompt_injection),
-    flag("output guard", g.output_guard),
-    flag("NemoGuard (model)", g.nemoguard),
-  ].join("");
-
-  const obsLink = (name, o) => o && o.enabled
-    ? `<div class="obs-item"><span>${name}</span><a class="link mono" target="_blank" rel="noopener" href="${escapeHtml(o.url)}">${escapeHtml(o.url.replace(/^https?:\/\//, ""))} ↗</a></div>`
-    : `<div class="obs-item"><span class="muted">${name}</span><span class="faint small">off (SSOT)</span></div>`;
-  $("#sys-obs").innerHTML = obsLink("Prometheus", cfg.observability.prometheus)
-    + obsLink("Grafana", cfg.observability.grafana)
-    + obsLink("Jaeger", cfg.observability.jaeger);
-
-  fetch("/api/status").then((r) => r.json()).then((st) => {
-    $("#sys-db").innerHTML = `
-      <div class="kv-row"><span>state/mais.db (+WAL)</span><b class="mono">${fmtBytes(st.db_bytes.state)}</b></div>
-      <div class="kv-row"><span>state/memory.db (+WAL)</span><b class="mono">${fmtBytes(st.db_bytes.memory)}</b></div>
-      <div class="kv-row"><span>misi total</span><b class="mono">${st.missions.total}</b></div>
-      <div class="kv-row"><span>event tercatat</span><b class="mono">${fmtNum(state.events.length)}+ (buffer)</b></div>`;
-  }).catch(() => {});
-
-  $("#sys-term").innerHTML = `
-    <div class="obs-item"><span>status swarm</span><code>mais status</code></div>
-    <div class="obs-item"><span>laporan harian</span><code>mais report</code></div>
-    <div class="obs-item"><span>probe kesehatan</span><code>mais probe</code></div>
-    <div class="obs-item"><span>eval ensemble</span><code>python -m tools.eval</code></div>
-    <div class="obs-item"><span>pasang app ke menu Linux</span><code>python -m scripts.install_desktop_app</code></div>
-    <div class="obs-item"><span>jalankan app ini</span><code>mais ui</code></div>`;
+function setPreviewOpen(open) {
+  state.preview.open = open;
+  $("#app").classList.toggle("with-preview-hidden", !open);
+  if (!open && state.preview.viewer) {
+    state.preview.viewer.dispose();
+    state.preview.viewer = null;
+  }
 }
 
-/* ================================================================ modal misi baru */
+function closePreview() { setPreviewOpen(false); }
 
-function openModal() {
-  $("#modal").classList.remove("hidden");
-  $("#modal-err").textContent = "";
-  $("#modal-goal").value = "";
-  setTimeout(() => $("#modal-goal").focus(), 30);
+function renderPreviewStrip() {
+  const arts = (state.detail && state.detail.artifacts) || [];
+  const wrap = $("#preview-strip-wrap");
+  const cur = state.preview.item;
+  if (!arts.length || !state.preview.open) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  wrap.classList.remove("hidden");
+  $("#preview-strip").innerHTML = arts.map((a) => {
+    const t = artType(a);
+    const name = String(a.path || "").split("/").pop() || a.id;
+    const thumb = t.cat === "image"
+      ? '<img loading="lazy" src="' + esc(a.url) + '" alt="">'
+      : "<span>" + CAT_ICON[t.cat] + "</span>";
+    return '<div class="strip-item' + (cur && cur.id === a.id ? " active" : "") + '"'
+      + ' data-art="' + esc(a.id) + '" title="' + esc(name) + '">'
+      + '<div class="strip-thumb">' + thumb + "</div>"
+      + '<div class="strip-name">' + esc(name) + "</div></div>";
+  }).join("");
+  $$("#preview-strip .strip-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      const art = arts.find((x) => x.id === el.dataset.art);
+      if (art) openPreview(art);
+    });
+  });
 }
 
-function closeModal() { $("#modal").classList.add("hidden"); }
+function openPreview(item) {
+  setPreviewOpen(true);
+  state.preview.item = item;
+  if (state.preview.viewer) {
+    state.preview.viewer.dispose();
+    state.preview.viewer = null;
+  }
+  const t = artType(item);
+  const name = String(item.path || item.name || "").split("/").pop() || item.id;
+  const url = item.url
+    || (item.id && item.path ? "/api/artifact/" + encodeURIComponent(item.id) + "/file" : null);
+  if (!url) {
+    $("#preview-body").innerHTML = '<div class="pv-center"><span class="big">⚠</span>'
+      + "berkas tidak tersedia</div>";
+    return;
+  }
+  $("#preview-title").textContent = name;
+  $("#preview-title").title = name;
+  $("#preview-kind-badge").textContent = (item.kind || t.ext || t.cat).toUpperCase();
+  const dl = $("#preview-download");
+  dl.href = url;
+  dl.setAttribute("download", name);
+  dl.classList.remove("hidden");
 
-async function submitMission() {
-  const goal = $("#modal-goal").value.trim();
-  const err = $("#modal-err");
-  if (!goal) { err.textContent = "tulis goal misi dulu"; return; }
-  $("#modal-submit").disabled = true;
+  const meta = $("#preview-meta");
+  if (item.bytes_size !== undefined || item.size !== undefined) {
+    meta.classList.remove("hidden");
+    meta.innerHTML = "<span>ukuran <b>" + fmtBytes(item.bytes_size ?? item.size) + "</b></span>"
+      + "<span>jenis <b>" + esc(t.cat) + "</b></span>"
+      + (item.sha256 ? "<span class=\"mono\" title=\"sha256\">sha <b>" + esc(String(item.sha256).slice(0, 10)) + "…</b></span>" : "");
+  } else {
+    meta.classList.add("hidden");
+  }
+
+  const body = $("#preview-body");
+  body.innerHTML = "";
+  if (t.cat === "image") {
+    const img = document.createElement("img");
+    img.className = "pv-image";
+    img.src = url;
+    img.alt = name;
+    body.appendChild(img);
+  } else if (t.cat === "3d") {
+    state.preview.viewer = MAIS3D.mount(body, url, t.ext);
+  } else if (t.cat === "audio") {
+    body.innerHTML = '<div class="pv-av"><audio controls preload="metadata" src="' + esc(url) + '"></audio></div>';
+  } else if (t.cat === "video") {
+    body.innerHTML = '<div class="pv-av"><video controls preload="metadata" src="' + esc(url) + '"></video></div>';
+  } else if (t.cat === "text") {
+    body.innerHTML = '<div class="pv-center"><span class="spin">◐</span> memuat teks…</div>';
+    fetch(url).then((r) => r.text()).then((txt) => {
+      if (state.preview.item !== item) return;
+      const MAX = 300000;
+      const pre = document.createElement("div");
+      pre.className = "pv-text-wrap";
+      pre.innerHTML = "<pre class=\"pv-text\"></pre>";
+      pre.firstChild.textContent = txt.length > MAX
+        ? txt.slice(0, MAX) + "\n\n… (" + fmtBytes(txt.length) + " — dipotong, unduh untuk lihat semua)"
+        : txt;
+      body.innerHTML = "";
+      body.appendChild(pre);
+    }).catch(() => {
+      body.innerHTML = '<div class="pv-center"><span class="big">⚠</span>gagal memuat teks</div>';
+    });
+  } else if (t.cat === "archive" && item.id && item.path) {
+    body.innerHTML = '<div class="pv-center"><span class="spin">◐</span> membuka arsip…</div>';
+    api("/api/artifact/" + encodeURIComponent(item.id) + "/archive").then((listing) => {
+      if (state.preview.item !== item) return;
+      renderArchiveListing(listing);
+    }).catch((e) => {
+      body.innerHTML = '<div class="pv-center"><span class="big">🗜</span>"
+        + "gagal membuka arsip: " + esc(e.message)
+        + "<br><span class=\"small muted\">unduh berkas untuk membuka isinya</span></div>";
+    });
+  } else {
+    body.innerHTML = '<div class="pv-center"><span class="big">' + CAT_ICON[t.cat] + "</span>"
+      + "<div><b>" + esc(name) + "</b></div>"
+      + "<div class=\"small muted\">pratinjau tidak tersedia untuk jenis ini — unduh untuk membuka</div></div>";
+  }
+  renderPreviewStrip();
+}
+
+function renderArchiveListing(listing) {
+  const body = $("#preview-body");
+  const rows = listing.entries || [];
+  const dirs = rows.filter((r) => r.is_dir);
+  const files = rows.filter((r) => !r.is_dir);
+  const sorted = [...dirs, ...files];
+  body.innerHTML = "<table class=\"arc-table\"><thead><tr>"
+    + "<th>Nama</th><th style=\"width:90px\">Ukuran</th><th style=\"width:90px\">Terpadat</th></tr></thead><tbody>"
+    + (sorted.length ? sorted.map((r) =>
+        '<tr' + (r.is_dir ? ' class="is-dir"' : "") + "><td class=\"arc-name\">"
+        + (r.is_dir ? "📁 " : "") + esc(r.name) + "</td>"
+        + "<td class=\"mono small\">" + (r.is_dir ? "–" : fmtBytes(r.size)) + "</td>"
+        + "<td class=\"mono small muted\">" + (r.is_dir ? "–" : fmtBytes(r.compressed)) + "</td></tr>").join("")
+      : '<tr><td colspan="3" class="arc-note">arsip kosong</td></tr>')
+    + "</tbody></table>"
+    + (listing.truncated
+      ? '<div class="arc-note">ditampilkan ' + rows.length + " dari " + (listing.total ?? "lebih") + " entri — daftar dipotong</div>"
+      : '<div class="arc-note">' + rows.length + " entri · format " + esc(listing.format) + "</div>");
+}
+
+/* ================================================================ open chat */
+
+function showWelcome() {
+  state.currentId = null;
+  state.detail = null;
+  clearInterval(state.chatTimer);
+  state.chatTimer = null;
+  $("#chat-head").classList.add("hidden");
+  $("#thread").classList.add("hidden");
+  $("#welcome").classList.remove("hidden");
+  renderSidebar();
+  renderPreviewStrip();
+}
+
+async function openChat(id) {
+  if (state.currentId === id) return;
+  state.currentId = id;
+  state.detail = null;
+  state.detailJson = "";
+  state._lastPoll = 0;
+  clearInterval(state.chatTimer);
+  /* ganti chat: panel preview kembali netral (bukan sisa artifact chat lama) */
+  setPreviewOpen(false);
+  state.preview.item = null;
+  $("#preview-body").innerHTML = "";
+  $("#chat-head").classList.remove("hidden");
+  $("#thread").classList.remove("hidden");
+  $("#welcome").classList.add("hidden");
+  $("#messages").innerHTML = '<div class="pv-center"><span class="spin" style="font-size:22px">◐</span> memuat chat…</div>';
+  renderSidebar();
+  await pollDetail(true);
+  scheduleChatTimer();
+}
+
+async function pollDetail(first) {
+  const id = state.currentId;
+  if (!id || document.hidden) return;
+  let d;
   try {
+    d = await api("/api/mission/" + encodeURIComponent(id));
+  } catch (e) {
+    if (first) { toast("chat tidak ditemukan: " + e.message, "err"); showWelcome(); }
+    return;
+  }
+  if (state.currentId !== id) return; // pindah chat saat fetch berjalan
+  const json = JSON.stringify(d);
+  if (json !== state.detailJson || first) {
+    const prev = state.prevStatus[id];
+    state.detail = d;
+    state.detailJson = json;
+    updateChatHead(d);
+    renderThread();
+    wireArtifactCards();
+    renderPreviewStrip();
+    const st = d.mission.status;
+    if (prev && ACTIVE_STATUSES.has(prev) && !ACTIVE_STATUSES.has(st)) {
+      onMissionFinished(d);
+    }
+    state.prevStatus[id] = st;
+  }
+}
+
+function updateChatHead(d) {
+  const m = d.mission;
+  const goal = String(m.raw_input || "").split("\n\nLampiran berkas:")[0];
+  $("#chat-title").textContent = goal || m.id;
+  $("#chat-sub").textContent = shortId(m.id) + " · " + (STATUS_LABEL[m.status] || m.status);
+  const arts = (d.artifacts || []).length;
+  const badge = $("#preview-count-badge");
+  badge.textContent = arts;
+  badge.classList.toggle("hidden", !arts);
+  const zipBtn = $("#download-zip-btn");
+  if (arts) {
+    zipBtn.classList.remove("hidden");
+    zipBtn.title = "Unduh " + arts + " artifact sebagai ZIP";
+  } else {
+    zipBtn.classList.add("hidden");
+  }
+}
+
+function onMissionFinished(d) {
+  const st = d.mission.status;
+  if (st === "completed" && (d.artifacts || []).length) {
+    toast("misi selesai — " + d.artifacts.length + " artifact siap dilihat", "ok");
+    if (!state.preview.open) openPreview(d.artifacts[0]);
+  } else if (st === "completed") {
+    toast("misi selesai (tanpa artifact)", "ok");
+  } else if (st === "failed") {
+    toast("misi gagal — lihat detail di kartu progres", "err");
+  }
+  refreshChats();
+}
+
+function scheduleChatTimer() {
+  clearInterval(state.chatTimer);
+  state.chatTimer = setInterval(async () => {
+    const active = state.detail && ACTIVE_STATUSES.has(state.detail.mission.status);
+    // aktif: 2,5 dtk (progres live) · selesai: 15 dtk (deteksi resume dari terminal)
+    if (!document.hidden && (active || Date.now() - (state._lastPoll || 0) > 14000)) {
+      state._lastPoll = Date.now();
+      await pollDetail(false);
+    }
+  }, 2500);
+}
+
+/* ================================================================ komposer */
+
+function autosize() {
+  const ta = $("#composer-input");
+  ta.style.height = "auto";
+  ta.style.height = Math.min(ta.scrollHeight, 150) + "px";
+  $("#send-btn").disabled = !ta.value.trim() || state.sending || state.uploading;
+}
+
+function renderTray() {
+  const tray = $("#attach-tray");
+  if (!state.attachments.length) {
+    tray.classList.add("hidden");
+    tray.innerHTML = "";
+    return;
+  }
+  tray.classList.remove("hidden");
+  tray.innerHTML = state.attachments.map((f, i) =>
+    '<div class="tray-chip" title="' + esc(f.name) + '">'
+    + "<span class=\"t-name\">📎 " + esc(f.name) + "</span>"
+    + '<span class="t-size">' + fmtBytes(f.size) + "</span>"
+    + '<button class="t-x" data-i="' + i + '" title="buang">✕</button></div>').join("");
+  $$("#attach-tray .t-x").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.attachments.splice(Number(b.dataset.i), 1);
+      renderTray();
+    });
+  });
+}
+
+function addFiles(files) {
+  const MAX_FILES = 10, MAX_SIZE = 50 * 1024 * 1024;
+  for (const file of files) {
+    if (state.attachments.length >= MAX_FILES) {
+      toast("maksimal " + MAX_FILES + " lampiran per misi", "err");
+      break;
+    }
+    if (file.size > MAX_SIZE) {
+      toast('"' + file.name + '" terlalu besar (maks 50 MB)', "err");
+      continue;
+    }
+    state.attachments.push({ file, name: file.name, size: file.size });
+  }
+  renderTray();
+}
+
+async function uploadAttachment(att) {
+  const res = await fetch("/api/uploads?name=" + encodeURIComponent(att.name), {
+    method: "PUT",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: att.file,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+  return data; // {id, name, size, url}
+}
+
+async function sendChat() {
+  const ta = $("#composer-input");
+  const goal = ta.value.trim();
+  if (!goal || state.sending) return;
+  state.sending = true;
+  $("#send-btn").disabled = true;
+  try {
+    let fullGoal = goal;
+    if (state.attachments.length) {
+      state.uploading = true;
+      const uploaded = [];
+      for (const att of state.attachments) {
+        try {
+          uploaded.push(await uploadAttachment(att));
+        } catch (e) {
+          toast("gagal upload " + att.name + ": " + e.message, "err");
+        }
+      }
+      state.uploading = false;
+      if (uploaded.length) {
+        fullGoal = goal + "\n\nLampiran berkas: " + uploaded.map((u) => u.name).join(", ");
+      }
+    }
     await api("/api/missions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ goal }),
+      body: JSON.stringify({ goal: fullGoal }),
     });
-    closeModal();
-    toast("misi dikirim — jalankan lewat subprocess `mais plan` + `mais run`", "ok");
-    setTimeout(refreshMissions, 1500);
-    setTimeout(() => { if (state.view === "overview") refreshOverview(); }, 1500);
+    ta.value = "";
+    autosize();
+    state.attachments = [];
+    renderTray();
+    toast("misi dikirim — swarm sedang merencanakan…", "ok");
+    await waitForNewMission(fullGoal);
   } catch (e) {
-    err.textContent = e.message;
+    toast("gagal mengirim: " + e.message, "err");
   } finally {
-    $("#modal-submit").disabled = false;
+    state.sending = false;
+    state.uploading = false;
+    autosize();
   }
 }
 
-/* ================================================================ palet perintah */
-
-const PALETTE_ACTIONS = [
-  { label: "Ringkasan", hint: "1", run: () => location.hash = "#/overview" },
-  { label: "Misi", hint: "2", run: () => location.hash = "#/missions" },
-  { label: "Aliran Event", hint: "3", run: () => location.hash = "#/events" },
-  { label: "Model Mesh", hint: "4", run: () => location.hash = "#/models" },
-  { label: "Artifact", hint: "5", run: () => location.hash = "#/artifacts" },
-  { label: "Sistem", hint: "6", run: () => location.hash = "#/system" },
-  { label: "Misi baru…", hint: "N", run: openModal },
-  { label: "Muat ulang semua data", hint: "R", run: () => {
-    refreshOverview(); refreshMissions(); primeEvents();
-    if (state.view === "models") refreshModels();
-    if (state.view === "artifacts") refreshArtifacts();
-    if (state.view === "system") refreshSystem();
-    toast("data dimuat ulang");
-  } },
-];
-
-let paletteSel = 0;
-let paletteItems = [];
-
-function openPalette() {
-  $("#palette").classList.remove("hidden");
-  $("#palette-input").value = "";
-  paletteSel = 0;
-  renderPalette("");
-  setTimeout(() => $("#palette-input").focus(), 20);
+/* tunggu misi baru muncul di daftar lalu buka chat-nya;
+   bila subprocess gagal (ui_mission_failed) tampilkan error ke user */
+async function waitForNewMission(goal) {
+  const prefix = goal.split("\n")[0].slice(0, 40);
+  for (let i = 0; i < 25; i++) {
+    await new Promise((r) => setTimeout(r, 900));
+    try {
+      state.chats = await api("/api/missions?limit=100");
+      const found = state.chats.find((c) => String(c.goal || "").startsWith(prefix));
+      if (found) {
+        renderSidebar();
+        openChat(found.id);
+        return;
+      }
+      const evs = await api("/api/events?limit=20");
+      const failed = evs.find((ev) =>
+        ev.kind === "ui_mission_failed"
+        && typeof ev.payload === "object" && ev.payload
+        && String(ev.payload.goal || "").startsWith(prefix));
+      if (failed) {
+        toast("misi gagal dijalankan — cek terminal `mais plan` / keys.env", "err");
+        return;
+      }
+    } catch { /* coba lagi */ }
+    renderSidebar();
+  }
+  toast("misi masih disiapkan — muat ulang daftar chat nanti", "");
 }
 
-function closePalette() { $("#palette").classList.add("hidden"); }
-
-function renderPalette(q) {
-  const actions = PALETTE_ACTIONS.map((a) => ({
-    label: a.label, hint: a.hint, run: a.run,
-  }));
-  const missions = state.missions.slice(0, 30).map((m) => ({
-    label: `buka misi · ${m.goal || m.id}`,
-    hint: shortId(m.id),
-    run: () => { location.hash = "#/mission/" + m.id; },
-  }));
-  const all = [...actions, ...missions].filter((a) => !q
-    || a.label.toLowerCase().includes(q.toLowerCase()));
-  paletteItems = all;
-  $("#palette-list").innerHTML = all.length
-    ? all.map((a, i) => `<div class="palette-item${i === paletteSel ? " sel" : ""}" data-i="${i}">
-        <span>${escapeHtml(a.label)}</span><span class="mono">${escapeHtml(a.hint)}</span></div>`).join("")
-    : '<div class="palette-empty">tidak ada perintah cocok</div>';
-  $$("#palette-list .palette-item").forEach((el) => {
-    el.addEventListener("click", () => runPaletteItem(Number(el.dataset.i)));
-  });
-}
-
-function runPaletteItem(i) {
-  const item = paletteItems[i];
-  if (!item) return;
-  closePalette();
-  item.run();
-}
-
-/* ================================================================ keyboard */
-
-document.addEventListener("keydown", (ev) => {
-  const modalOpen = !$("#modal").classList.contains("hidden");
-  const paletteOpen = !$("#palette").classList.contains("hidden");
-  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
-    ev.preventDefault();
-    paletteOpen ? closePalette() : openPalette();
-    return;
-  }
-  if (ev.key === "Escape") {
-    if (paletteOpen) closePalette();
-    else if (modalOpen) closeModal();
-    else if ($("#drawer").classList.contains("open")) closeDrawer();
-    return;
-  }
-  if (paletteOpen) {
-    if (ev.key === "ArrowDown") { paletteSel = Math.min(paletteSel + 1, paletteItems.length - 1); renderPalette($("#palette-input").value); ev.preventDefault(); }
-    else if (ev.key === "ArrowUp") { paletteSel = Math.max(paletteSel - 1, 0); renderPalette($("#palette-input").value); ev.preventDefault(); }
-    else if (ev.key === "Enter") { ev.preventDefault(); runPaletteItem(paletteSel); }
-    return;
-  }
-  if (modalOpen) {
-    if (ev.key === "Enter" && document.activeElement === $("#modal-goal")) { ev.preventDefault(); submitMission(); }
-    return;
-  }
-  if (ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT" || ev.target.tagName === "TEXTAREA") return;
-  const map = { 1: "overview", 2: "missions", 3: "events", 4: "models", 5: "artifacts", 6: "system" };
-  if (map[ev.key]) location.hash = "#/" + map[ev.key];
-  if (ev.key.toLowerCase() === "n") openModal();
-});
-
-/* ================================================================ wiring & init */
+/* ================================================================ wire & init */
 
 function wire() {
-  $$("#nav a").forEach((a) => a.addEventListener("click", () => {
-    // hashchange menangani navigasi; ini hanya feedback instan.
-  }));
-  $("#palette-btn").addEventListener("click", openPalette);
-  $("#new-mission-btn").addEventListener("click", openModal);
-  $("#modal-submit").addEventListener("click", submitMission);
-  $("#modal-cancel").addEventListener("click", closeModal);
-  $("#modal-close").addEventListener("click", closeModal);
-  $("#modal").addEventListener("click", (ev) => { if (ev.target === $("#modal")) closeModal(); });
-  $("#palette").addEventListener("click", (ev) => { if (ev.target === $("#palette")) closePalette(); });
-  $("#palette-input").addEventListener("input", (ev) => { paletteSel = 0; renderPalette(ev.target.value); });
-  $("#drawer-close").addEventListener("click", closeDrawer);
-  $("#back-to-missions").addEventListener("click", () => location.hash = "#/missions");
-  $("#mission-filter").addEventListener("input", renderMissions);
-  $("#event-filter").addEventListener("input", () => renderEvents());
-  $("#event-kind").addEventListener("change", () => renderEvents());
-  $("#event-severity").addEventListener("change", () => renderEvents());
-  $("#artifact-kind").addEventListener("change", refreshArtifacts);
-  $("#event-pause").addEventListener("click", () => {
-    state.paused = !state.paused;
-    $("#event-pause").textContent = state.paused ? "▶ lanjut" : "⏸ jeda";
-    if (!state.paused) renderEvents();
+  /* sidebar */
+  $("#new-chat-btn").addEventListener("click", showWelcome);
+  $("#new-chat-mini").addEventListener("click", showWelcome);
+  $("#chat-search").addEventListener("input", renderSidebar);
+  $("#sidebar-collapse").addEventListener("click", () => {
+    document.getElementById("app").classList.add("side-collapsed");
+    try { localStorage.setItem("mais.side-collapsed", "1"); } catch { }
   });
-  const eventsList = $("#events-list");
-  eventsList.addEventListener("mouseenter", () => { state._hover = true; });
-  eventsList.addEventListener("mouseleave", () => { state._hover = false; if (!state.paused) renderEvents(); });
-  window.addEventListener("resize", () => {
-    if (state.status) drawSpark(state.status.metrics || []);
+  $("#sidebar-expand").addEventListener("click", () => {
+    document.getElementById("app").classList.remove("side-collapsed");
+    try { localStorage.removeItem("mais.side-collapsed"); } catch { }
   });
-}
 
-function tickClock() { $("#clock").textContent = fmtClock(new Date()); }
+  /* header chat */
+  $("#download-zip-btn").addEventListener("click", () => {
+    if (state.currentId) {
+      window.location.href = "/api/mission/" + encodeURIComponent(state.currentId) + "/artifacts.zip";
+    }
+  });
+  $("#preview-toggle").addEventListener("click", () => {
+    if (state.preview.open) {
+      closePreview();
+    } else {
+      const arts = (state.detail && state.detail.artifacts) || [];
+      if (arts.length) openPreview(arts[0]);
+      else {
+        setPreviewOpen(true);
+        $("#preview-title").textContent = "Hasil";
+        $("#preview-kind-badge").textContent = "—";
+        $("#preview-download").classList.add("hidden");
+        $("#preview-meta").classList.add("hidden");
+        $("#preview-strip-wrap").classList.add("hidden");
+        $("#preview-body").innerHTML = '<div class="pv-center"><span class="big">⬡</span>'
+          + '<div>belum ada artifact</div><div class="small muted">hasil misi akan muncul di sini setelah selesai</div></div>';
+      }
+    }
+  });
+  $("#preview-close").addEventListener("click", closePreview);
+
+  /* komposer */
+  const ta = $("#composer-input");
+  ta.addEventListener("input", autosize);
+  ta.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      ev.preventDefault();
+      sendChat();
+    }
+  });
+  $("#send-btn").addEventListener("click", sendChat);
+  $("#attach-btn").addEventListener("click", () => $("#attach-input").click());
+  $("#attach-input").addEventListener("change", (ev) => {
+    addFiles(Array.from(ev.target.files || []));
+    ev.target.value = "";
+  });
+
+  /* drag & drop berkas ke komposer */
+  const composer = $("#composer");
+  ["dragenter", "dragover"].forEach((evName) => {
+    composer.addEventListener(evName, (ev) => {
+      ev.preventDefault();
+      composer.style.borderColor = "#22d3ee";
+    });
+  });
+  ["dragleave", "drop"].forEach((evName) => {
+    composer.addEventListener(evName, (ev) => {
+      ev.preventDefault();
+      composer.style.borderColor = "";
+    });
+  });
+  composer.addEventListener("drop", (ev) => {
+    if (ev.dataTransfer && ev.dataTransfer.files.length) {
+      addFiles(Array.from(ev.dataTransfer.files));
+    }
+  });
+
+  /* saran di layar sambutan */
+  $("#welcome-sugs").innerHTML = SUGGESTIONS.map((s, i) =>
+    '<div class="sug-card" data-i="' + i + '"><div class="sug-ico">' + s.ico + "</div>"
+    + '<div class="sug-title">' + esc(s.title) + "</div>"
+    + '<div class="sug-sub">' + esc(s.sub) + "</div></div>").join("");
+  $$("#welcome-sugs .sug-card").forEach((el) => {
+    el.addEventListener("click", () => {
+      ta.value = SUGGESTIONS[Number(el.dataset.i)].goal;
+      autosize();
+      ta.focus();
+    });
+  });
+
+  /* keyboard global */
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && state.preview.open) closePreview();
+  });
+
+  /* hentikan polling ketika tab tersembunyi (hemat), lanjut saat kembali */
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      refreshChats();
+      if (state.currentId) pollDetail(false);
+    }
+  });
+
+  /* sidebar collapse tersimpan */
+  try {
+    if (localStorage.getItem("mais.side-collapsed") === "1") {
+      document.getElementById("app").classList.add("side-collapsed");
+    }
+  } catch { }
+}
 
 async function init() {
   wire();
-  route();
-  tickClock();
-  setInterval(tickClock, 1000);
-  await primeEvents();
-  connectEvents();
-  refreshOverview();
-  refreshMissions();
-  setInterval(() => { if (state.view === "overview") refreshOverview(); }, 3000);
-  setInterval(() => { if (state.view === "models") refreshModels(); }, 5000);
+  autosize();
+  await refreshChats();
+  refreshStatus();
+  setInterval(refreshStatus, 20000);
+  scheduleListTimer();
 }
 
 init();
